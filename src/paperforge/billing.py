@@ -136,6 +136,74 @@ def calculate_credits(model: str, prompt_tokens: int, completion_tokens: int) ->
     return max(1, int(math.ceil(raw))) if (prompt_tokens > 0 or completion_tokens > 0) else 0
 
 
+def estimate_run_cost(
+    project: dict[str, Any],
+    sections: list[dict[str, Any]],
+    stages: list[str],
+    user_id: str = "local",
+    only_empty: bool = False,
+) -> dict[str, Any]:
+    """Estimate token & credit usage range before launching a Mode A pipeline run."""
+    cfg, mode = resolve_effective_llm_config(user_id)
+    model = str(cfg.get("llm_model") or "deepseek-chat")
+    target_words = int(project.get("words") or 8000)
+
+    if only_empty and sections:
+        pending_words = sum(
+            int(s.get("target_words") or 600)
+            for s in sections
+            if len((s.get("content") or "").strip()) < 80
+        )
+    elif sections:
+        pending_words = sum(int(s.get("target_words") or 600) for s in sections)
+    else:
+        pending_words = target_words
+
+    stage_set = {s for s in (stages or []) if s in STAGES}
+    prompt_est = 0
+    completion_est = 0
+    if "plan" in stage_set:
+        prompt_est += 1800
+        completion_est += 1600
+    if "literature" in stage_set:
+        prompt_est += 1200
+        completion_est += 600
+    if "write" in stage_set:
+        out_w = max(500, pending_words)
+        prompt_est += int(out_w * 1.4) + 1200
+        completion_est += int(out_w * 1.8)
+    if "review" in stage_set:
+        prompt_est += int(max(800, pending_words) * 1.3) + 1000
+        completion_est += 1200
+    if "edit" in stage_set:
+        prompt_est += int(max(800, pending_words) * 1.2) + 800
+        completion_est += int(max(600, pending_words) * 1.0)
+
+    tok_min = int((prompt_est + completion_est) * 0.75)
+    tok_max = int((prompt_est + completion_est) * 1.35)
+
+    if mode == "platform":
+        cred_min = calculate_credits(model, int(prompt_est * 0.75), int(completion_est * 0.75))
+        cred_max = calculate_credits(model, int(prompt_est * 1.35), int(completion_est * 1.35))
+        user = storage.get_user_by_id(user_id)
+        bal = int(user["credit_balance"]) if user else 0
+    else:
+        cred_min = 0
+        cred_max = 0
+        bal = 0
+
+    return {
+        "billing_mode": mode,
+        "model": model,
+        "stages": [s for s in STAGES if s in stage_set],
+        "estimated_tokens_min": tok_min,
+        "estimated_tokens_max": tok_max,
+        "estimated_credits_min": cred_min,
+        "estimated_credits_max": cred_max,
+        "current_balance": bal,
+    }
+
+
 def check_sufficient_credits(user_id: str, min_credits: int | None = None) -> int:
     user = storage.get_user_by_id(user_id)
     if not user:

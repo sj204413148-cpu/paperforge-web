@@ -111,7 +111,7 @@ class AsyncLLMClient:
             for attempt in range(retries + 1):
                 t0 = time.perf_counter()
                 try:
-                    async with httpx.AsyncClient(timeout=timeout) as client:
+                    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
                         resp = await client.post(url, headers=headers, json=payload)
 
                     # Some OpenAI-compatible endpoints reject response_format; retry once without it.
@@ -150,6 +150,30 @@ class AsyncLLMClient:
                     raise LLMError(f"LLM 调用失败：{exc}") from exc
 
         raise LLMError(f"LLM 重试后仍失败：{last_err}")
+
+    async def test_connection(self, model: str | None = None) -> dict[str, Any]:
+        cfg = self._cfg()
+        chosen_model = (model or cfg.get("llm_model") or "deepseek-chat").strip()
+        short_cfg = {**cfg, "llm_timeout": min(float(cfg.get("llm_timeout") or 20), 20.0)}
+        orig = self._override_cfg
+        self._override_cfg = short_cfg
+        try:
+            res = await self.chat(
+                [{"role": "user", "content": "请回复 OK"}],
+                stage="write",
+                temperature=0.0,
+                max_tokens=8,
+                model=chosen_model,
+                retries=0,
+            )
+            return {
+                "ok": True,
+                "model": res.model,
+                "latency_ms": res.latency_ms,
+                "reply": (res.content or "OK")[:80],
+            }
+        finally:
+            self._override_cfg = orig
 
     async def chat_json(
         self,

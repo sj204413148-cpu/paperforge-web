@@ -29,13 +29,146 @@ from docx.shared import Cm, Pt, RGBColor
 
 from . import docprofiles
 from .blob import blob_store
-from .config import DOC_TYPES
+from .config import DOC_TYPES, is_web_mode
 from .scholar import format_gbt7714
 from .templates import get_template
 
 CITE_RE = re.compile(r"(\[[1-9]\d*(?:\s*[,，\-–]\s*[1-9]\d*)*\])")
 IMG_RE = re.compile(r"^!\[(.*?)\]\((.+?)\)\s*$")
-EQ_RE = re.compile(r"^\$\$(.+?)\$\$\s*(?:\(([^)]+)\))?\s*$")
+EQ_RE = re.compile(r"^\$\$\s*(.+?)\s*\$\$\s*(?:\(([^)]+)\))?\s*$", re.S)
+INLINE_MATH_RE = re.compile(r"(\$[^\$\n]{1,120}?\$)")
+
+_LATEX_SYMBOLS = [
+    (r"\\alpha(?![A-Za-z])", "α"), (r"\\beta(?![A-Za-z])", "β"), (r"\\gamma(?![A-Za-z])", "γ"), (r"\\delta(?![A-Za-z])", "δ"),
+    (r"\\epsilon(?![A-Za-z])", "ε"), (r"\\varepsilon(?![A-Za-z])", "ε"), (r"\\zeta(?![A-Za-z])", "ζ"), (r"\\eta(?![A-Za-z])", "η"),
+    (r"\\theta(?![A-Za-z])", "θ"), (r"\\lambda(?![A-Za-z])", "λ"), (r"\\mu(?![A-Za-z])", "μ"), (r"\\nu(?![A-Za-z])", "ν"),
+    (r"\\xi(?![A-Za-z])", "ξ"), (r"\\pi(?![A-Za-z])", "π"), (r"\\rho(?![A-Za-z])", "ρ"), (r"\\sigma(?![A-Za-z])", "σ"),
+    (r"\\tau(?![A-Za-z])", "τ"), (r"\\phi(?![A-Za-z])", "φ"), (r"\\varphi(?![A-Za-z])", "φ"), (r"\\omega(?![A-Za-z])", "ω"),
+    (r"\\Gamma(?![A-Za-z])", "Γ"), (r"\\Delta(?![A-Za-z])", "Δ"), (r"\\Theta(?![A-Za-z])", "Θ"), (r"\\Lambda(?![A-Za-z])", "Λ"),
+    (r"\\Sigma(?![A-Za-z])", "Σ"), (r"\\Phi(?![A-Za-z])", "Φ"), (r"\\Omega(?![A-Za-z])", "Ω"),
+    (r"\\times(?![A-Za-z])", "×"), (r"\\cdot(?![A-Za-z])", "·"), (r"\\pm(?![A-Za-z])", "±"), (r"\\mp(?![A-Za-z])", "∓"),
+    (r"\\leq?(?![A-Za-z])", "≤"), (r"\\geq?(?![A-Za-z])", "≥"), (r"\\neq(?![A-Za-z])", "≠"), (r"\\approx(?![A-Za-z])", "≈"),
+    (r"\\equiv(?![A-Za-z])", "≡"), (r"\\sim(?![A-Za-z])", "∼"), (r"\\infty(?![A-Za-z])", "∞"), (r"\\partial(?![A-Za-z])", "∂"),
+    (r"\\nabla(?![A-Za-z])", "∇"), (r"\\sum(?![A-Za-z])", "∑"), (r"\\prod(?![A-Za-z])", "∏"), (r"\\int(?![A-Za-z])", "∫"),
+    (r"\\in(?![A-Za-z])", "∈"), (r"\\notin(?![A-Za-z])", "∉"), (r"\\subset(?![A-Za-z])", "⊂"), (r"\\subseteq(?![A-Za-z])", "⊆"),
+    (r"\\cup(?![A-Za-z])", "∪"), (r"\\cap(?![A-Za-z])", "∩"), (r"\\forall(?![A-Za-z])", "∀"), (r"\\exists(?![A-Za-z])", "∃"),
+    (r"\\rightarrow(?![A-Za-z])", "→"), (r"\\to(?![A-Za-z])", "→"), (r"\\Rightarrow(?![A-Za-z])", "⇒"),
+    (r"\\leftarrow(?![A-Za-z])", "←"), (r"\\leftrightarrow(?![A-Za-z])", "↔"), (r"\\ldots(?![A-Za-z])", "…"), (r"\\cdots(?![A-Za-z])", "⋯"),
+]
+
+
+def _normalize_latex(expr: str) -> str:
+    s = (expr or "").strip()
+    # Simplify \frac{a}{b} and \sqrt{x}
+    for _ in range(3):
+        s_new = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"(\1)/(\2)", s)
+        s_new = re.sub(r"\\sqrt\{([^{}]+)\}", r"√(\1)", s_new)
+        s_new = re.sub(r"\\(?:text|mathrm|mathbf|operatorname)\{([^{}]+)\}", r"\1", s_new)
+        if s_new == s:
+            break
+        s = s_new
+    for pat, repl in _LATEX_SYMBOLS:
+        s = re.sub(pat, repl, s)
+    s = s.replace(r"\{", "{").replace(r"\}", "}").replace(r"\,", " ").replace(r"\;", " ")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _latex_to_segments(expr: str) -> list[tuple[str, str]]:
+    """Convert LaTeX expression into [(text, style)] where style is 'normal' | 'sup' | 'sub'."""
+    norm = _normalize_latex(expr)
+    segs: list[tuple[str, str]] = []
+    i = 0
+    n = len(norm)
+    buf: list[str] = []
+
+    def _flush() -> None:
+        if buf:
+            segs.append(("".join(buf), "normal"))
+            buf.clear()
+
+    while i < n:
+        ch = norm[i]
+        if ch in ("^", "_") and i + 1 < n:
+            style = "sup" if ch == "^" else "sub"
+            _flush()
+            if norm[i + 1] == "{":
+                depth = 1
+                j = i + 2
+                while j < n and depth > 0:
+                    if norm[j] == "{":
+                        depth += 1
+                    elif norm[j] == "}":
+                        depth -= 1
+                    j += 1
+                segs.append((norm[i + 2 : max(i + 2, j - 1)], style))
+                i = j
+            else:
+                segs.append((norm[i + 1], style))
+                i += 2
+        else:
+            buf.append(ch)
+            i += 1
+    _flush()
+    return segs
+
+
+def _append_math_runs(p, expr: str, tpl: dict[str, Any], size: float) -> None:
+    math_font = tpl.get("math_font") or tpl["en_font"]
+    for txt, mode in _latex_to_segments(expr):
+        if not txt:
+            continue
+        r = p.add_run(txt)
+        _set_run_font(r, tpl["body_font"], math_font, size, italic=(mode == "normal" and bool(re.fullmatch(r"[A-Za-z]+", txt))))
+        if mode == "sup":
+            r.font.superscript = True
+        elif mode == "sub":
+            r.font.subscript = True
+
+
+def _add_code_block(doc, code: str, tpl: dict[str, Any]) -> None:
+    p = doc.add_paragraph()
+    pf = p.paragraph_format
+    pf.line_spacing_rule = WD_LINE_SPACING.SINGLE
+    pf.first_line_indent = Pt(0)
+    pf.left_indent = Cm(0.4)
+    pf.right_indent = Cm(0.4)
+    pf.space_before = Pt(4)
+    pf.space_after = Pt(4)
+    ppr = p._p.get_or_add_pPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), "F4F4F5")
+    ppr.append(shd)
+    pbdr = OxmlElement("w:pBdr")
+    for side in ("top", "bottom", "left", "right"):
+        el = OxmlElement(f"w:{side}")
+        el.set(qn("w:val"), "single")
+        el.set(qn("w:sz"), "4")
+        el.set(qn("w:space"), "4")
+        el.set(qn("w:color"), "D4D4D8")
+        pbdr.append(el)
+    ppr.append(pbdr)
+    r = p.add_run(code.rstrip("\n"))
+    _set_run_font(r, "Consolas", "Consolas", 9.0)
+
+
+def _resolve_figure_path(target: str, owner: str, project_id: str) -> Path | None:
+    raw = (target or "").strip()
+    if raw.startswith("figure://"):
+        fname = raw[len("figure://") :].strip()
+        if not fname:
+            return None
+        try:
+            path = blob_store.target_path("figures", owner, project_id, fname, create=False)
+            return path if path.exists() and path.is_file() else None
+        except ValueError:
+            return None
+    # Disallow arbitrary server filesystem reads in multi-tenant Web mode
+    if is_web_mode():
+        return None
+    p = Path(raw)
+    return p if p.exists() and p.is_file() else None
 
 GZNU_DECLARATION_TEXT = (
     "本人郑重声明：所呈交的毕业论文，是本人在指导老师的指导下，独立进行研究工作所取得的成果，"
@@ -271,8 +404,8 @@ def _add_text_with_citations(p, text: str, tpl: dict[str, Any],
             _set_run_font(run, cn_font, tpl["en_font"], min(size, 10.5))
             run.font.superscript = True
         else:
-            # Handle inline **bold** and *italic* cleanly
-            for bseg in re.split(r"(\*\*[^*]+\*\*|\*[^*\n]+\*)", seg):
+            # Handle inline **bold**, *italic*, and $math$ cleanly (skip bare currency like $100)
+            for bseg in re.split(r"(\*\*[^*]+\*\*|\*[^*\n]+\*|\$[^\$\n]{1,120}?\$)", seg):
                 if not bseg:
                     continue
                 if bseg.startswith("**") and bseg.endswith("**") and len(bseg) > 4:
@@ -281,6 +414,8 @@ def _add_text_with_citations(p, text: str, tpl: dict[str, Any],
                 elif bseg.startswith("*") and bseg.endswith("*") and len(bseg) > 2:
                     run = p.add_run(bseg[1:-1])
                     _set_run_font(run, cn_font, tpl["en_font"], size, italic=True)
+                elif bseg.startswith("$") and bseg.endswith("$") and len(bseg) > 2 and not re.fullmatch(r"\$\d+(?:\.\d+)?\$", bseg):
+                    _append_math_runs(p, bseg[1:-1], tpl, size)
                 else:
                     run = p.add_run(bseg)
                     _set_run_font(run, cn_font, tpl["en_font"], size)
@@ -375,7 +510,7 @@ def _add_equation_block(doc, formula: str, eq_no: str, tpl: dict[str, Any]) -> N
     p_l.paragraph_format.space_before = Pt(4)
     p_l.paragraph_format.space_after = Pt(4)
     p_l.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
-    _set_run_font(p_l.add_run(formula.strip()), tpl["body_font"], tpl["en_font"], float(tpl["size"]))
+    _append_math_runs(p_l, formula.strip(), tpl, float(tpl["size"]))
 
     p_r = c_right.paragraphs[0]
     p_r.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -1112,9 +1247,17 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
     cap_font = str(tpl.get("caption_font") or tpl["title_font"])
     cap_size = float(tpl.get("caption_size") or 10.5)
 
+    chap_num = 0
+    fig_idx = 0
+    eq_idx = 0
+
     for s in sections:
         content = (s.get("content") or "").strip()
         level = max(1, min(3, int(s.get("level") or 1)))
+        if level == 1:
+            chap_num += 1
+            fig_idx = 0
+            eq_idx = 0
         hp = doc.add_heading(s["heading"], level=level)
         # Ensure heading font on run level for strict Word / WPS compatibility
         for r in hp.runs:
@@ -1122,17 +1265,30 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
         if not content:
             continue
 
-        blocks = [b for b in re.split(r"\n\s*\n", content) if b.strip()]
+        # Preserve fenced code blocks intact before blank-line splitting
+        code_slots: list[str] = []
+
+        def _stash_code(m: re.Match[str]) -> str:
+            code_slots.append(m.group(1))
+            return f"\n\n@@CODE_BLOCK_{len(code_slots) - 1}@@\n\n"
+
+        staged_content = re.sub(r"```[A-Za-z0-9_+\-]*\s*\n(.*?)```", _stash_code, content, flags=re.S)
+        blocks = [b for b in re.split(r"\n\s*\n", staged_content) if b.strip()]
         for block in blocks:
             b_strip = block.strip()
+            cb_m = re.fullmatch(r"@@CODE_BLOCK_(\d+)@@", b_strip)
+            if cb_m:
+                _add_code_block(doc, code_slots[int(cb_m.group(1))], tpl)
+                continue
             lines = [l for l in b_strip.splitlines() if l.strip()]
 
-            # Image block: ![caption](path) — force SINGLE line spacing to prevent clipping!
+            # Image block: ![caption](figure://file.png or local path in local mode)
             img_m = IMG_RE.match(b_strip) if len(lines) == 1 else None
             if img_m:
-                img_caption, img_path_str = img_m.group(1).strip(), img_m.group(2).strip()
-                img_path = Path(img_path_str)
-                if img_path.exists():
+                img_caption, img_target = img_m.group(1).strip(), img_m.group(2).strip()
+                img_path = _resolve_figure_path(img_target, owner, str(project["id"]))
+                if img_path is not None:
+                    fig_idx += 1
                     ip = doc.add_paragraph()
                     ip.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     ip.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
@@ -1142,6 +1298,9 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                     ip.paragraph_format.keep_with_next = True
                     ip.add_run().add_picture(str(img_path), width=Cm(14.8))
                     if img_caption:
+                        if not re.match(r"^图\s*\d", img_caption):
+                            prefix = f"图 {chap_num}-{fig_idx} " if chap_num > 0 else f"图 {fig_idx} "
+                            img_caption = prefix + img_caption
                         cp = doc.add_paragraph()
                         cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
                         cp.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
@@ -1151,10 +1310,14 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                         _set_run_font(cp.add_run(img_caption), cap_font, tpl["en_font"], cap_size, False)
                     continue
 
-            # Equation block: $$formula$$ (4-1)
-            eq_m = EQ_RE.match(b_strip) if len(lines) == 1 else None
+            # Equation block: $$formula$$ (4-1) — supports multi-line & auto numbering
+            eq_m = EQ_RE.match(b_strip)
             if eq_m:
-                _add_equation_block(doc, eq_m.group(1), eq_m.group(2) or "", tpl)
+                eq_idx += 1
+                eq_no = (eq_m.group(2) or "").strip()
+                if not eq_no:
+                    eq_no = f"{chap_num}-{eq_idx}" if chap_num > 0 else str(eq_idx)
+                _add_equation_block(doc, eq_m.group(1), eq_no, tpl)
                 continue
 
             # Markdown table -> three-line Word table

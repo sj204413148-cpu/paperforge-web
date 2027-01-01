@@ -2230,6 +2230,47 @@ mark.diff-add {
   flex-wrap: wrap;
 }
 
+.link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: none;
+}
+.link-btn:hover { text-decoration: underline; }
+.rev-list { display: flex; flex-direction: column; gap: 8px; max-height: 380px; overflow-y: auto; }
+.rev-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  padding: 10px 13px;
+}
+.rev-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.rev-item pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-soft);
+  max-height: 110px;
+  overflow: hidden;
+}
+.legal-body { font-size: 13.5px; line-height: 1.7; color: var(--text-soft); }
+.legal-body h4 { margin: 12px 0 6px; color: var(--text); font-size: 14px; }
+.legal-body p { margin: 0 0 8px; }
+
 /* ==========================================================================
    Responsive & Accessibility
    ========================================================================== */

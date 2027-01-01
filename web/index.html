@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>文枢 · 多智能体协同科研写作工作台</title>
-  <link rel="stylesheet" href="/css/app.css?v=2.4.6" />
+  <link rel="stylesheet" href="/css/app.css?v=2.5.0" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -109,6 +109,9 @@
           <div class="field"><label>邮箱</label><input id="loginEmail" type="email" placeholder="you@example.com" autocomplete="email" /></div>
           <div class="field"><label>密码</label><input id="loginPassword" type="password" placeholder="请输入密码" autocomplete="current-password" /></div>
           <button id="btnDoLogin" class="btn btn-primary btn-block" type="button">登录工作台</button>
+          <div style="text-align:right">
+            <button id="btnForgotPwd" type="button" class="link-btn">忘记密码？通过邮箱重置</button>
+          </div>
         </div>
 
         <div id="authRegisterForm" class="auth-form hidden">
@@ -124,7 +127,27 @@
           <div class="field"><label>密码（至少 8 位）*</label><input id="regPassword" type="password" placeholder="请设置 8 位以上密码" autocomplete="new-password" /></div>
           <button id="btnDoRegister" class="btn btn-primary btn-block" type="button">注册并进入工作台</button>
         </div>
+
+        <div id="authResetForm" class="auth-form hidden">
+          <div class="field"><label>注册邮箱 *</label><input id="rstEmail" type="email" placeholder="you@example.com" autocomplete="email" /></div>
+          <div class="field">
+            <label>重置验证码 *</label>
+            <div style="display:flex;gap:8px">
+              <input id="rstCode" type="text" maxlength="6" placeholder="6 位数字验证码" style="flex:1" />
+              <button id="btnSendResetCode" class="btn btn-ghost" type="button" style="white-space:nowrap">发送验证码</button>
+            </div>
+          </div>
+          <div class="field"><label>新密码（至少 8 位）*</label><input id="rstNewPassword" type="password" placeholder="请设置 8 位以上新密码" autocomplete="new-password" /></div>
+          <button id="btnDoResetPwd" class="btn btn-primary btn-block" type="button">重置密码并返回登录</button>
+          <div style="text-align:center">
+            <button id="btnBackToLogin" type="button" class="link-btn">← 返回登录</button>
+          </div>
+        </div>
         <p class="muted" style="font-size:12px;text-align:center;margin:14px 0 0">支持使用平台体验额度，也支持随时加密接入自有 API Key (BYOK)。</p>
+        <p class="muted" style="font-size:11.5px;text-align:center;margin:8px 0 0">
+          使用即表示同意
+          <button id="btnOpenLegalAuth" type="button" class="link-btn">《使用条款、隐私说明与学术诚信声明》</button>
+        </p>
       </div>
     </div>
 
@@ -362,8 +385,8 @@
         </div>
       </div>
       <footer class="landing-footer">
-        <span>文枢 v2.4 · MIT License</span>
-        <span class="muted">OpenAlex · Crossref · Semantic Scholar · GB/T 7714-2015</span>
+        <span>文枢 v2.5 · MIT License</span>
+        <span class="muted">OpenAlex · Crossref · Semantic Scholar · GB/T 7714-2015 · <button id="btnOpenLegalFooter" type="button" class="link-btn">学术诚信与隐私声明</button></span>
       </footer>
     </section>
   </section>
@@ -429,6 +452,7 @@
         <div class="pipeline-bar">
           <div id="pipelineStages" class="stages-row"></div>
           <div class="pipeline-actions">
+            <button id="btnEstimateRun" class="btn btn-ghost" type="button" title="预估运行全流程的 Token 与积分消耗">📊 预估消耗</button>
             <button id="btnRunAll" class="btn btn-primary">▶ 一键运行全流程 (Mode A)</button>
             <button id="btnCancelJob" class="btn btn-danger hidden">⏹ 取消任务</button>
           </div>
@@ -655,12 +679,25 @@
                     <input id="seIntent" type="text" placeholder="本节要论证或交代的核心内容" />
                   </div>
                   <div class="field" style="margin-top:8px">
-                    <label>正文内容（支持标准 Markdown 表格，导出 Word 时自动转为学术三线表）</label>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+                      <label style="margin:0">正文内容（支持 Markdown 表格、<code>$公式$</code>、<code>$$块公式$$</code>、代码块与插图）</label>
+                      <div class="btn-group">
+                        <label class="btn btn-ghost btn-xs file-btn" style="margin:0" title="上传实验图/流程图并自动插入当前正文">
+                          🖼 插入图片
+                          <input id="secFigureInput" type="file" accept=".png,.jpg,.jpeg,.webp" hidden />
+                        </label>
+                        <button id="btnInsertFormula" class="btn btn-ghost btn-xs" type="button" title="插入块级数学公式模板">∑ 插入公式</button>
+                        <button id="btnSecHistory" class="btn btn-ghost btn-xs" type="button" title="查看并恢复该章节历史版本">🕒 历史版本</button>
+                      </div>
+                    </div>
                     <textarea id="seContent" rows="16" placeholder="在此编辑或等待智能体生成正文…"></textarea>
                   </div>
-                  <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end">
-                    <button id="btnRewriteSection" class="btn btn-ghost btn-sm">🔄 AI 重写本节</button>
-                    <button id="btnSaveSection" class="btn btn-primary btn-sm">💾 保存本节</button>
+                  <div style="margin-top:10px;display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap">
+                    <span id="seDraftHint" class="muted" style="font-size:12px"></span>
+                    <div style="display:flex;gap:8px">
+                      <button id="btnRewriteSection" class="btn btn-ghost btn-sm">🔄 AI 重写本节</button>
+                      <button id="btnSaveSection" class="btn btn-primary btn-sm">💾 保存本节</button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -807,8 +844,12 @@
           <input id="cfgConcurrency" type="number" min="1" max="10" />
         </div>
       </div>
-      <div style="margin:6px 0 10px">
+      <div style="margin:6px 0 10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
         <label class="checkbox-lbl"><input id="cfgClearKey" type="checkbox" /> 清除已保存的 API Key</label>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span id="llmTestResult" class="muted" style="font-size:12px"></span>
+          <button id="btnTestLlm" type="button" class="btn btn-ghost btn-xs">🧪 测试模型连通性</button>
+        </div>
       </div>
       <div class="sub-card">
         <div style="font-size:13px;font-weight:600;margin-bottom:8px">分阶段模型覆盖（可选，留空继承主模型）</div>
@@ -845,6 +886,16 @@
           <label class="checkbox-lbl"><input id="cfgSrcS2" type="checkbox" /> 启用 Semantic Scholar <span class="muted">（可选·计算机/英文，建议配 Key）</span></label>
         </div>
         <div class="muted" style="font-size:11.5px;margin-top:8px">💡 写中文论文如需知网最新期刊，可在「2. 真实文献」一键直达知网检索，并将导出的 RefWorks / NoteExpress / EndNote / RIS / BibTeX / GB/T 7714 题录粘贴或上传导入。</div>
+      </div>
+      <div id="changePwdBox" class="sub-card hidden" style="margin-top:10px">
+        <div style="font-size:13px;font-weight:600;margin-bottom:8px">🔐 修改登录密码</div>
+        <div class="form-grid">
+          <div class="field"><label>当前密码</label><input id="chgOldPwd" type="password" autocomplete="current-password" /></div>
+          <div class="field"><label>新密码（至少 8 位）</label><input id="chgNewPwd" type="password" autocomplete="new-password" /></div>
+        </div>
+        <div style="margin-top:8px;text-align:right">
+          <button id="btnChangePwd" type="button" class="btn btn-ghost btn-xs">确认修改密码</button>
+        </div>
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost" data-close="modalSettings">取消</button>
@@ -912,7 +963,8 @@
           <label class="checkbox-lbl"><input id="admAllowSignup" type="checkbox" /> 开放新用户注册</label>
           <label class="checkbox-lbl"><input id="admRequireEmail" type="checkbox" /> 注册强制邮箱验证码</label>
           <span id="admSmtpBadge" class="pill pill-muted"></span>
-          <button id="btnSaveAdminSettings" class="btn btn-primary btn-sm" style="margin-left:auto">保存参数</button>
+          <button id="btnAdminCleanup" class="btn btn-ghost btn-sm" type="button" style="margin-left:auto">🧹 清理过期数据</button>
+          <button id="btnSaveAdminSettings" class="btn btn-primary btn-sm">保存参数</button>
         </div>
       </div>
       <div class="sub-card">
@@ -940,7 +992,13 @@
       </div>
       <div id="templatesList" class="templates-list"></div>
       <div class="sub-card" style="margin-top:12px">
-        <div style="font-size:13px;font-weight:600;margin-bottom:8px">新增 / 更新自定义模板</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <div style="font-size:13px;font-weight:600">新增 / 更新自定义模板</div>
+          <label class="btn btn-ghost btn-xs file-btn" style="margin:0" title="上传本校样例 .docx 自动读取页边距、字体字号与行距">
+            📄 从高校样例 .docx 提取格式
+            <input id="tplDocxInput" type="file" accept=".docx" hidden />
+          </label>
+        </div>
         <div class="form-grid">
           <div class="field"><label>模板名称 *</label><input id="tplName" type="text" placeholder="如：某某大学硕士模板" /></div>
           <div class="field"><label>说明</label><input id="tplDesc" type="text" placeholder="简短描述" /></div>
@@ -1158,8 +1216,85 @@
     </div>
   </div>
 
+  <!-- Edit Reference Modal -->
+  <div id="modalEditRef" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3>编辑文献题录信息</h3>
+        <button class="modal-close" data-close="modalEditRef">✕</button>
+      </div>
+      <div class="form-grid">
+        <div class="field span-2"><label>题名 *</label><input id="erTitle" type="text" /></div>
+        <div class="field"><label>作者</label><input id="erAuthors" type="text" /></div>
+        <div class="field"><label>期刊 / 出版来源</label><input id="erSource" type="text" /></div>
+        <div class="field"><label>年份 / 报纸日期</label><input id="erYear" type="text" placeholder="2025 或 2025-03-01" /></div>
+        <div class="field"><label>类型</label>
+          <select id="erKind">
+            <option value="学术期刊">学术期刊 [J]</option>
+            <option value="网络首发">网络首发 [J/OL]</option>
+            <option value="学位论文">学位论文 [D]</option>
+            <option value="会议论文">会议论文 [C]</option>
+            <option value="专著">专著 [M]</option>
+            <option value="标准">标准 [S]</option>
+            <option value="报告">报告 [R]</option>
+            <option value="报纸">报纸 [N]</option>
+            <option value="专利">专利 [P]</option>
+            <option value="电子文献">电子文献 [EB/OL]</option>
+          </select>
+        </div>
+        <div class="field"><label>卷</label><input id="erVolume" type="text" /></div>
+        <div class="field"><label>期</label><input id="erIssue" type="text" /></div>
+        <div class="field"><label>页码</label><input id="erPages" type="text" /></div>
+        <div class="field"><label>DOI</label><input id="erDoi" type="text" /></div>
+        <div class="field span-2"><label>URL</label><input id="erUrl" type="text" /></div>
+        <div class="field span-2"><label>摘要要点</label><textarea id="erAbstract" rows="4"></textarea></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalEditRef">取消</button>
+        <button id="btnSaveEditRef" class="btn btn-primary">保存修改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section Revisions Modal -->
+  <div id="modalSecHistory" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3>章节历史版本快照</h3>
+        <button class="modal-close" data-close="modalSecHistory">✕</button>
+      </div>
+      <p class="muted" style="font-size:12px;margin:0 0 10px">每次手动保存或 AI 重写/统合前会自动保留快照（每节最多保留 8 版），点击「恢复」可安全回滚（当前版本也会先备份）。</p>
+      <div id="secHistoryList" class="rev-list"></div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalSecHistory">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Terms, Privacy & Academic Integrity Modal -->
+  <div id="modalLegal" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3>使用条款、隐私说明与学术诚信声明</h3>
+        <button class="modal-close" data-close="modalLegal">✕</button>
+      </div>
+      <div class="legal-body">
+        <h4>一、学术诚信声明</h4>
+        <p>「文枢」定位为<strong>科研与写作辅助工具</strong>，仅用于协助选题梳理、真实文献检索整理、大纲规划、表达润色与格式排版。用户应对最终提交或发表的全部内容承担独立审查、核验与学术诚信责任，遵守所在高校及期刊关于人工智能辅助写作的相关规定，严禁将其用于学术不端行为。</p>
+        <h4>二、真实文献与引用说明</h4>
+        <p>平台支持接入 OpenAlex、Crossref、Semantic Scholar 以及用户合规导出的知网/万方/维普等官方题录，并内置 GB/T 7714—2015 规范检查。但用户仍应在正式定稿前人工复核全部引文与原文一致性。</p>
+        <h4>三、数据与隐私保护</h4>
+        <p>系统在向大模型发送研究素材前会自动掩码手机号、证件号、学号、邮箱等敏感字段；Web 端用户的自有 API Key（BYOK）经强加密存储，项目与上传文件严格按用户隔离。账户密码以加盐单向哈希保存，请勿上传涉密或未经授权的数据。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-primary" data-close="modalLegal">我已阅读并理解</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
-  <script src="/js/app.js?v=2.4.6"></script>
-  <script src="/js/motion.js?v=2.4.6"></script>
+  <script src="/js/utils.js?v=2.5.0"></script>
+  <script src="/js/app.js?v=2.5.0"></script>
+  <script src="/js/motion.js?v=2.5.0"></script>
 </body>
 </html>

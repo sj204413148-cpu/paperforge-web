@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
+from typing import Any
 
 from .config import get_data_dir, safe_child_path, sanitize_filename
 
@@ -50,8 +52,39 @@ class LocalVolumeBlobStore:
                 return legacy
         return None
 
+    def list_project_files(self, kind: str, user_id: str, project_id: str) -> list[dict[str, Any]]:
+        pdir = self.project_dir(kind, user_id, project_id, create=False)
+        if not pdir.exists():
+            return []
+        items: list[dict[str, Any]] = []
+        for f in sorted(pdir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            if not f.is_file():
+                continue
+            st = f.stat()
+            items.append({
+                "stored": f.name,
+                "size": int(st.st_size),
+                "created_at": float(st.st_mtime),
+            })
+        return items
+
+    def cleanup_old_exports(self, max_age_days: int = 7) -> int:
+        base = self._base_kind_dir("exports")
+        cutoff = time.time() - max(1, int(max_age_days)) * 86400
+        removed = 0
+        for p in list(base.rglob("*")):
+            if not p.is_file():
+                continue
+            try:
+                if p.stat().st_mtime < cutoff:
+                    p.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                continue
+        return removed
+
     def delete_project_files(self, user_id: str, project_id: str) -> None:
-        for kind in ("uploads", "exports"):
+        for kind in ("uploads", "exports", "figures"):
             pdir = self.project_dir(kind, user_id, project_id, create=False)
             if pdir.exists():
                 shutil.rmtree(pdir, ignore_errors=True)

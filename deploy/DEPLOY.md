@@ -75,6 +75,12 @@ docker compose exec -T postgres pg_dump -U paperforge paperforge > backup_$(date
 # 数据库恢复
 cat backup_YYYY-MM-DD.sql | docker compose exec -T postgres psql -U paperforge paperforge
 
+# 数据库定时备份脚本（默认保留 7 天）
+sh deploy/backup_pg.sh
+
+# 清理过期令牌、验证码、历史任务事件与旧导出文件
+docker compose exec api paperforge cleanup --days 30 --export-days 7
+
 # 更新版本
 git pull
 docker compose up -d --build

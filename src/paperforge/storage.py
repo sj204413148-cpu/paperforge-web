@@ -39,6 +39,7 @@ from .db_schema import (
     projects,
     references_,
     refresh_tokens,
+    section_revisions,
     sections,
     system_settings,
     token_usage,
@@ -261,6 +262,7 @@ def delete_project(pid: str, user_id: str | None = None) -> bool:
             conn.execute(delete(job_events).where(job_events.c.job_id.in_(job_ids)))
         conn.execute(delete(jobs).where(jobs.c.project_id == pid))
         conn.execute(delete(references_).where(references_.c.project_id == pid))
+        conn.execute(delete(section_revisions).where(section_revisions.c.project_id == pid))
         conn.execute(delete(sections).where(sections.c.project_id == pid))
         conn.execute(delete(uploads).where(uploads.c.project_id == pid))
         conn.execute(delete(activities).where(activities.c.project_id == pid))
@@ -345,6 +347,28 @@ def set_reference_selected(rid: str, selected: bool) -> dict[str, Any] | None:
     return get_reference(rid)
 
 
+_REF_MUTABLE = {
+    "title", "authors", "source", "year", "volume", "issue",
+    "pages", "doi", "url", "abstract", "lang", "kind", "selected",
+}
+
+
+def update_reference(rid: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+    clean: dict[str, Any] = {}
+    for k, v in patch.items():
+        if k not in _REF_MUTABLE or v is None:
+            continue
+        if k == "selected":
+            clean[k] = int(bool(v))
+        else:
+            clean[k] = str(v).strip()
+    if not clean:
+        return get_reference(rid)
+    with get_engine().begin() as conn:
+        conn.execute(update(references_).where(references_.c.id == rid).values(**clean))
+    return get_reference(rid)
+
+
 def reorder_references(pid: str, ref_ids: list[str]) -> list[dict[str, Any]]:
     with get_engine().begin() as conn:
         for idx, rid in enumerate(ref_ids, 1):
@@ -406,10 +430,104 @@ def get_section_project_id(sid: str) -> str | None:
     return str(r[0]) if r else None
 
 
-def update_section(sid: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+def add_section_revision(sid: str, reason: str = "manual", keep_latest: int = 8) -> dict[str, Any] | None:
+    sec = get_section(sid)
+    if not sec:
+        return None
+    content = str(sec.get("content") or "")
+    if not content.strip():
+        return None
+    with get_engine().begin() as conn:
+        latest = conn.execute(
+            select(section_revisions.c.content)
+            .where(section_revisions.c.section_id == sid)
+            .order_by(section_revisions.c.created_at.desc())
+            .limit(1)
+        ).fetchone()
+        if latest and str(latest[0] or "") == content:
+            return None
+        rev_id = new_id()
+        ts = now()
+        conn.execute(
+            insert(section_revisions).values(
+                id=rev_id,
+                section_id=sid,
+                project_id=str(sec["project_id"]),
+                heading=str(sec.get("heading") or ""),
+                content=content,
+                reason=str(reason or "manual")[:40],
+                created_at=ts,
+            )
+        )
+        old_ids = [
+            r[0]
+            for r in conn.execute(
+                select(section_revisions.c.id)
+                .where(section_revisions.c.section_id == sid)
+                .order_by(section_revisions.c.created_at.desc())
+                .offset(max(1, keep_latest))
+            ).fetchall()
+        ]
+        if old_ids:
+            conn.execute(delete(section_revisions).where(section_revisions.c.id.in_(old_ids)))
+    return {
+        "id": rev_id,
+        "section_id": sid,
+        "project_id": str(sec["project_id"]),
+        "heading": str(sec.get("heading") or ""),
+        "reason": str(reason or "manual")[:40],
+        "created_at": ts,
+    }
+
+
+def list_section_revisions(sid: str, limit: int = 8) -> list[dict[str, Any]]:
+    with get_engine().connect() as conn:
+        rows = conn.execute(
+            select(section_revisions)
+            .where(section_revisions.c.section_id == sid)
+            .order_by(section_revisions.c.created_at.desc())
+            .limit(max(1, min(limit, 30)))
+        ).fetchall()
+    return [dict(r._mapping) for r in rows]
+
+
+def restore_section_revision(sid: str, rev_id: str) -> dict[str, Any] | None:
+    with get_engine().connect() as conn:
+        row = conn.execute(
+            select(section_revisions).where(
+                and_(section_revisions.c.id == rev_id, section_revisions.c.section_id == sid)
+            )
+        ).fetchone()
+    if not row:
+        return None
+    rev = dict(row._mapping)
+    add_section_revision(sid, reason="before_restore")
+    restored_content = str(rev.get("content") or "")
+    return update_section(
+        sid,
+        {
+            "content": restored_content,
+            "status": "done" if restored_content.strip() else "pending",
+        },
+        snapshot_reason=None,
+    )
+
+
+def update_section(
+    sid: str,
+    patch: dict[str, Any],
+    *,
+    snapshot_reason: str | None = None,
+) -> dict[str, Any] | None:
     clean = {k: v for k, v in patch.items() if k in _SECTION_MUTABLE}
     if not clean:
         return get_section(sid)
+    if snapshot_reason and "content" in clean:
+        prev = get_section(sid)
+        prev_content = str((prev or {}).get("content") or "")
+        new_content = str(clean["content"] or "")
+        if prev and len(prev_content.strip()) >= 20 and prev_content != new_content:
+            add_section_revision(sid, reason=snapshot_reason)
     clean["updated_at"] = now()
     with get_engine().begin() as conn:
         conn.execute(update(sections).where(sections.c.id == sid).values(**clean))
@@ -1144,6 +1262,82 @@ def promote_user_admin(user_id: str) -> dict[str, Any] | None:
             .values(role="admin", is_active=1, updated_at=now())
         )
     return get_user_by_id(user_id)
+
+
+def update_user_password(user_id: str, password_hash: str) -> bool:
+    with get_engine().begin() as conn:
+        cur = conn.execute(
+            update(users)
+            .where(users.c.id == user_id)
+            .values(password_hash=password_hash, updated_at=now())
+        )
+    if cur.rowcount > 0:
+        revoke_user_refresh_tokens(user_id)
+        return True
+    return False
+
+
+def set_user_active(user_id: str, is_active: bool) -> dict[str, Any] | None:
+    ts = now()
+    with get_engine().begin() as conn:
+        cur = conn.execute(
+            update(users)
+            .where(users.c.id == user_id)
+            .values(is_active=int(bool(is_active)), updated_at=ts)
+        )
+        if cur.rowcount == 0:
+            return None
+        if not is_active:
+            conn.execute(
+                update(refresh_tokens)
+                .where(and_(refresh_tokens.c.user_id == user_id, refresh_tokens.c.revoked_at.is_(None)))
+                .values(revoked_at=ts)
+            )
+            conn.execute(
+                update(api_tokens)
+                .where(and_(api_tokens.c.user_id == user_id, api_tokens.c.revoked_at.is_(None)))
+                .values(revoked_at=ts)
+            )
+    return get_user_by_id(user_id)
+
+
+def cleanup_expired_records(retention_days: int = 30) -> dict[str, int]:
+    ts = now()
+    cutoff = ts - max(1, int(retention_days)) * 86400
+    with get_engine().begin() as conn:
+        rt_del = conn.execute(
+            delete(refresh_tokens).where(
+                (refresh_tokens.c.expires_at < ts)
+                | (and_(refresh_tokens.c.revoked_at.is_not(None), refresh_tokens.c.revoked_at < cutoff))
+            )
+        ).rowcount or 0
+        ev_del = conn.execute(
+            delete(email_verifications).where(
+                (email_verifications.c.expires_at < cutoff)
+                | (and_(email_verifications.c.used_at.is_not(None), email_verifications.c.used_at < cutoff))
+            )
+        ).rowcount or 0
+        old_job_ids = [
+            r[0]
+            for r in conn.execute(
+                select(jobs.c.id).where(
+                    and_(
+                        jobs.c.status.in_(("done", "error", "cancelled")),
+                        jobs.c.updated_at < cutoff,
+                    )
+                )
+            ).fetchall()
+        ]
+        je_del = 0
+        if old_job_ids:
+            je_del = conn.execute(
+                delete(job_events).where(job_events.c.job_id.in_(old_job_ids))
+            ).rowcount or 0
+    return {
+        "refresh_tokens": int(rt_del),
+        "email_verifications": int(ev_del),
+        "job_events": int(je_del),
+    }
 
 
 # ------------------------------------------------------------------ Email Verifications

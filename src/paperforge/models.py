@@ -156,10 +156,53 @@ class EditSubmitPayload(BaseModel):
     auto_fix_terms: bool = Field(default=True)
 
 
+class ReferencePatchPayload(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=400)
+    authors: str | None = Field(default=None, max_length=300)
+    source: str | None = Field(default=None, max_length=200)
+    year: str | None = Field(default=None, max_length=20)
+    volume: str | None = Field(default=None, max_length=20)
+    issue: str | None = Field(default=None, max_length=20)
+    pages: str | None = Field(default=None, max_length=40)
+    doi: str | None = Field(default=None, max_length=160)
+    url: str | None = Field(default=None, max_length=500)
+    abstract: str | None = Field(default=None, max_length=2000)
+    kind: str | None = Field(default=None, max_length=40)
+    lang: str | None = Field(default=None, max_length=10)
+    selected: bool | None = None
+
+
+class EstimatePayload(BaseModel):
+    stages: list[str] = Field(default_factory=list)
+    only_empty: bool = Field(default=False)
+
+
 # ------------------------------------------------------------------ Web Auth / BYOK / Admin payloads
 class SendCodePayload(BaseModel):
     email: str = Field(..., min_length=5, max_length=120)
-    purpose: Literal["register"] = Field(default="register")
+    purpose: Literal["register", "reset_password"] = Field(default="register")
+
+
+class ResetPasswordPayload(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    email_code: str = Field(..., min_length=6, max_length=12)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class ChangePasswordPayload(BaseModel):
+    old_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class AdminUserStatusPayload(BaseModel):
+    is_active: bool
+
+
+class LLMTestPayload(BaseModel):
+    use_byok: bool = Field(default=False)
+    base_url: str = Field(default="", max_length=300)
+    api_key: str = Field(default="", max_length=300)
+    llm_model: str = Field(default="deepseek-chat", max_length=120)
 
 
 class RegisterPayload(BaseModel):

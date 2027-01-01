@@ -77,6 +77,19 @@ sections = Table(
     Index("idx_sec_project", "project_id"),
 )
 
+section_revisions = Table(
+    "section_revisions",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("section_id", Text, nullable=False),
+    Column("project_id", Text, nullable=False),
+    Column("heading", Text, nullable=False, server_default=""),
+    Column("content", Text, nullable=False, server_default=""),
+    Column("reason", Text, nullable=False, server_default="manual"),
+    Column("created_at", Float, nullable=False),
+    Index("idx_secrev_sec_time", "section_id", "created_at"),
+)
+
 uploads = Table(
     "uploads",
     metadata,

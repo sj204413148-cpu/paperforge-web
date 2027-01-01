@@ -23,6 +23,7 @@ from . import (
     crypto,
     docprofiles,
     exporter,
+    llm,
     mailer,
     orchestrator,
     prompts,
@@ -56,16 +57,22 @@ from .event_bus import event_bus
 from .models import (
     AdminCreditAdjustPayload,
     AdminSettingsUpdatePayload,
+    AdminUserStatusPayload,
     ApiTokenCreatePayload,
+    ChangePasswordPayload,
     EditSubmitPayload,
+    EstimatePayload,
+    LLMTestPayload,
     LiteratureSubmitPayload,
     LoginPayload,
     MergePayload,
     ProjectCreate,
     ProjectPatch,
     ReferenceCreate,
+    ReferencePatchPayload,
     RegisterPayload,
     ResearchPlan,
+    ResetPasswordPayload,
     ReviewReport,
     SectionPatch,
     SendCodePayload,
@@ -76,6 +83,8 @@ log = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_REF_IMPORT_BYTES = 2 * 1024 * 1024
+MAX_FIGURE_BYTES = 10 * 1024 * 1024
+MAX_TEMPLATE_DOCX_BYTES = 10 * 1024 * 1024
 MAX_MATERIAL_CHARS = 20000
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -268,25 +277,68 @@ async def send_verification_code(
 ):
     if not is_web_mode():
         raise HTTPException(400, "本地单机模式无需邮箱验证")
-    if not billing.effective_allow_signup():
-        raise HTTPException(403, "平台当前已暂停新用户注册")
 
     email = _norm_email(body.email)
-    ratelimit.check_rate_limit(f"send_code_cd:{email}", 1, 60)
-    ratelimit.check_rate_limit(f"send_code_hr:{email}", 5, 3600)
+    purpose = body.purpose or "register"
+    ratelimit.check_rate_limit(f"send_code_cd:{purpose}:{email}", 1, 60)
+    ratelimit.check_rate_limit(f"send_code_hr:{purpose}:{email}", 5, 3600)
 
+    ttl = get_email_code_ttl_seconds()
+    if purpose == "reset_password":
+        user_row = storage.get_user_by_email(email)
+        if not user_row or not user_row.get("is_active"):
+            # Do not reveal whether the email exists
+            return ok({"sent": True, "expires_in": ttl})
+        code = f"{secrets.randbelow(1000000):06d}"
+        code_hash = crypto.sha256_hex(f"{email}:reset_password:{code}")
+        storage.create_email_verification(email, "reset_password", code_hash, ttl)
+        try:
+            await mailer.send_verification_email(
+                email, code, ttl_minutes=max(1, ttl // 60), purpose="reset_password"
+            )
+        except mailer.MailerError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return ok({"sent": True, "expires_in": ttl})
+
+    if not billing.effective_allow_signup():
+        raise HTTPException(403, "平台当前已暂停新用户注册")
     if storage.get_user_by_email(email):
         raise HTTPException(409, "该邮箱已注册，请直接登录")
 
     code = f"{secrets.randbelow(1000000):06d}"
-    ttl = get_email_code_ttl_seconds()
     code_hash = crypto.sha256_hex(f"{email}:register:{code}")
     storage.create_email_verification(email, "register", code_hash, ttl)
     try:
-        await mailer.send_verification_email(email, code, ttl_minutes=max(1, ttl // 60))
+        await mailer.send_verification_email(
+            email, code, ttl_minutes=max(1, ttl // 60)
+        )
     except mailer.MailerError as exc:
         raise HTTPException(503, str(exc)) from exc
     return ok({"sent": True, "expires_in": ttl})
+
+
+@app.post("/api/v1/auth/reset-password")
+def reset_password(
+    body: ResetPasswordPayload,
+    response: Response,
+    _: None = Depends(ratelimit.rate_limit("reset_pw_ip", 10, 900, by="ip")),
+):
+    if not is_web_mode():
+        raise HTTPException(400, "本地单机模式无需重置密码")
+    email = _norm_email(body.email)
+    code = (body.email_code or "").strip()
+    if not re.fullmatch(r"\d{6}", code):
+        raise HTTPException(400, "请输入 6 位邮箱验证码")
+    expected_hash = crypto.sha256_hex(f"{email}:reset_password:{code}")
+    valid, err_msg = storage.verify_and_consume_email_code(email, "reset_password", expected_hash)
+    if not valid:
+        raise HTTPException(400, err_msg)
+    user_row = storage.get_user_by_email(email)
+    if not user_row or not user_row.get("is_active"):
+        raise HTTPException(400, "账户不可用")
+    storage.update_user_password(str(user_row["id"]), crypto.hash_password(body.new_password))
+    auth.clear_session_cookies(response)
+    return ok({"reset": True})
 
 
 @app.post("/api/v1/auth/register")
@@ -383,6 +435,75 @@ def get_my_llm_config(user: auth.AuthUser = Depends(auth.get_current_user)):
     return ok(billing.masked_user_llm_config(user.id))
 
 
+@app.post("/api/v1/me/change-password")
+def change_my_password(
+    body: ChangePasswordPayload,
+    response: Response,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    if not is_web_mode():
+        raise HTTPException(400, "本地单机模式无需修改密码")
+    row = storage.get_user_by_id(user.id)
+    if not row or not crypto.verify_password(body.old_password, str(row.get("password_hash") or "")):
+        raise HTTPException(400, "原密码不正确")
+    storage.update_user_password(user.id, crypto.hash_password(body.new_password))
+    auth.issue_session(response, user)
+    return ok({"changed": True})
+
+
+@app.post("/api/v1/me/llm-test")
+async def test_my_llm(
+    body: LLMTestPayload,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    if is_web_mode():
+        ratelimit.check_rate_limit(f"llm_test:{user.id}", 10, 60)
+        if body.use_byok:
+            existing = storage.get_user_llm_config(user.id) or {}
+            raw_url = (body.base_url or str(existing.get("base_url") or "")).strip()
+            safe_url = crypto.validate_external_base_url(raw_url, allow_private=False)
+            raw_key = body.api_key.strip()
+            if not raw_key and existing.get("api_key_encrypted"):
+                raw_key = crypto.decrypt_secret(str(existing["api_key_encrypted"]))
+            if not raw_key:
+                raise HTTPException(400, "请先填写 API Key")
+            cfg = {
+                "llm_base_url": safe_url,
+                "llm_api_key": raw_key,
+                "llm_model": (body.llm_model or str(existing.get("llm_model") or "deepseek-chat")).strip(),
+                "llm_timeout": 20,
+                "llm_max_concurrency": 1,
+                "stage_models": {},
+            }
+        else:
+            cfg = get_platform_llm_config()
+            if not llm_ready(cfg):
+                raise HTTPException(400, "平台暂未配置默认模型接口，请开启 BYOK 填写自有密钥测试")
+    else:
+        from .config import load_config
+
+        saved = load_config()
+        base_url = (body.base_url or str(saved.get("llm_base_url") or "")).strip()
+        api_key = (body.api_key or str(saved.get("llm_api_key") or "")).strip()
+        if not base_url or not api_key:
+            raise HTTPException(400, "请先填写 API Base URL 与 API Key")
+        cfg = {
+            "llm_base_url": base_url,
+            "llm_api_key": api_key,
+            "llm_model": (body.llm_model or str(saved.get("llm_model") or "deepseek-chat")).strip(),
+            "llm_timeout": 20,
+            "llm_max_concurrency": 1,
+            "stage_models": {},
+        }
+
+    try:
+        client = llm.AsyncLLMClient(cfg)
+        result = await client.test_connection(model=cfg["llm_model"])
+        return ok(result)
+    except llm.LLMError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
 @app.put("/api/v1/me/llm-config")
 def put_my_llm_config(
     body: UserLLMConfigPayload,
@@ -424,6 +545,75 @@ def put_my_llm_config(
         stage_models=stage_models,
     )
     return ok(billing.masked_user_llm_config(user.id))
+
+
+@app.post("/api/v1/me/change-password")
+def change_my_password(
+    body: ChangePasswordPayload,
+    response: Response,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    if not is_web_mode():
+        raise HTTPException(400, "本地单机模式无需修改密码")
+    row = storage.get_user_by_id(user.id)
+    if not row or not crypto.verify_password(body.old_password, str(row.get("password_hash") or "")):
+        raise HTTPException(400, "原密码不正确")
+    storage.update_user_password(user.id, crypto.hash_password(body.new_password))
+    auth.issue_session(response, user)
+    return ok({"changed": True})
+
+
+@app.post("/api/v1/me/llm-test")
+async def test_my_llm(
+    body: LLMTestPayload,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    if is_web_mode():
+        ratelimit.check_rate_limit(f"llm_test:{user.id}", 10, 60)
+        if body.use_byok:
+            existing = storage.get_user_llm_config(user.id) or {}
+            raw_url = (body.base_url or str(existing.get("base_url") or "")).strip()
+            safe_url = crypto.validate_external_base_url(raw_url, allow_private=False)
+            raw_key = body.api_key.strip()
+            if not raw_key and existing.get("api_key_encrypted"):
+                raw_key = crypto.decrypt_secret(str(existing["api_key_encrypted"]))
+            if not raw_key:
+                raise HTTPException(400, "请先填写 API Key")
+            cfg = {
+                "llm_base_url": safe_url,
+                "llm_api_key": raw_key,
+                "llm_model": (body.llm_model or str(existing.get("llm_model") or "deepseek-chat")).strip(),
+                "llm_timeout": 20,
+                "llm_max_concurrency": 1,
+                "stage_models": {},
+            }
+        else:
+            cfg = get_platform_llm_config()
+            if not llm_ready(cfg):
+                raise HTTPException(400, "平台暂未配置默认模型接口，请开启 BYOK 填写自有密钥测试")
+    else:
+        from .config import load_config
+
+        saved = load_config()
+        base_url = (body.base_url or str(saved.get("llm_base_url") or "")).strip()
+        api_key = (body.api_key or str(saved.get("llm_api_key") or "")).strip()
+        if not base_url or not api_key:
+            raise HTTPException(400, "请先填写 API Base URL 与 API Key")
+        cfg = {
+            "llm_base_url": base_url,
+            "llm_api_key": api_key,
+            "llm_model": (body.llm_model or str(saved.get("llm_model") or "deepseek-chat")).strip(),
+            "llm_timeout": 20,
+            "llm_max_concurrency": 1,
+            "stage_models": {},
+        }
+
+    try:
+        client = llm.AsyncLLMClient(cfg)
+        result = await client.test_connection(model=cfg["llm_model"])
+        return ok(result)
+    except llm.LLMError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 @app.get("/api/v1/me/credits/ledger")
@@ -514,7 +704,51 @@ def admin_adjust_credits(
     return ok({"user_id": uid, "delta": body.delta, "credit_balance": new_bal})
 
 
+@app.patch("/api/v1/admin/users/{uid}/status")
+def admin_set_user_status(
+    uid: str,
+    body: AdminUserStatusPayload,
+    admin: auth.AuthUser = Depends(auth.require_admin),
+):
+    if uid == admin.id and not body.is_active:
+        raise HTTPException(400, "不能禁用当前登录的管理员自己")
+    updated = storage.set_user_active(uid, body.is_active)
+    if not updated:
+        raise HTTPException(404, "用户不存在")
+    return ok({"user_id": uid, "is_active": updated["is_active"]})
+
+
+@app.post("/api/v1/admin/cleanup")
+def admin_cleanup(
+    days: int = Query(30, ge=1, le=365),
+    export_days: int = Query(7, ge=1, le=180),
+    _: auth.AuthUser = Depends(auth.require_admin),
+):
+    db_res = storage.cleanup_expired_records(retention_days=days)
+    exp_removed = blob_store.cleanup_old_exports(max_age_days=export_days)
+    return ok({**db_res, "old_exports": exp_removed})
+
+
 # ================================================================== Templates
+@app.post("/api/v1/templates/extract-docx")
+async def extract_template_docx(
+    file: UploadFile = File(...),
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    if is_web_mode():
+        ratelimit.check_rate_limit(f"tpl_extract:{user.id}", 20, 3600)
+    name = file.filename or "template.docx"
+    if not re.search(r"\.docx$", name, re.I):
+        raise HTTPException(400, "仅支持上传 .docx 样例文档")
+    data = await file.read()
+    if len(data) > MAX_TEMPLATE_DOCX_BYTES:
+        raise HTTPException(413, "样例文档过大（上限 10MB）")
+    stem = re.sub(r"\.docx$", "", name, flags=re.I)[:30]
+    try:
+        tpl = templates.extract_template_from_docx(data, name=f"{stem}提取模板")
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"解析 .docx 模板失败：{exc}") from exc
+    return ok(tpl)
 @app.get("/api/v1/templates")
 def list_templates(user: auth.AuthUser = Depends(auth.get_current_user)):
     return ok(templates.list_templates(user_id=user.id))
@@ -822,11 +1056,21 @@ def reorder_refs(
 @app.patch("/api/v1/references/{rid}")
 def patch_ref(
     rid: str,
-    payload: dict[str, Any] = Body(...),
+    body: ReferencePatchPayload,
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
     auth.require_reference_access(rid, user)
-    return ok(storage.set_reference_selected(rid, bool(payload.get("selected", True))))
+    patch = body.model_dump(exclude_none=True)
+    if "doi" in patch:
+        patch["doi"] = scholar._norm_doi(patch["doi"])
+    if "issue" in patch:
+        patch["issue"] = scholar._norm_issue(patch["issue"])
+    if "title" in patch and "lang" not in patch:
+        patch["lang"] = "zh" if re.search(r"[\u4e00-\u9fa5]", patch["title"]) else "en"
+    updated = storage.update_reference(rid, patch)
+    if not updated:
+        raise HTTPException(404, "文献不存在")
+    return ok(updated)
 
 
 @app.delete("/api/v1/references/{rid}")
@@ -883,7 +1127,103 @@ def patch_section(
     patch = body.model_dump(exclude_none=True)
     if "content" in patch and "status" not in patch:
         patch["status"] = "done" if patch["content"].strip() else "pending"
-    return ok(storage.update_section(sid, patch))
+    return ok(storage.update_section(sid, patch, snapshot_reason="manual"))
+
+
+@app.get("/api/v1/sections/{sid}/revisions")
+def list_section_revisions(
+    sid: str,
+    limit: int = Query(8, ge=1, le=20),
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    auth.require_section_access(sid, user)
+    return ok(storage.list_section_revisions(sid, limit=limit))
+
+
+@app.post("/api/v1/sections/{sid}/revisions/{rev_id}/restore")
+def restore_section_revision(
+    sid: str,
+    rev_id: str,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    auth.require_section_access(sid, user)
+    restored = storage.restore_section_revision(sid, rev_id)
+    if not restored:
+        raise HTTPException(404, "历史版本不存在")
+    return ok(restored)
+
+
+@app.post("/api/v1/projects/{pid}/estimate")
+def estimate_project_run(
+    pid: str,
+    body: EstimatePayload,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    proj = auth.require_project_access(pid, user)
+    secs = storage.list_sections(pid)
+    stages = body.stages or list(STAGES)
+    return ok(billing.estimate_run_cost(proj, secs, stages, user_id=user.id, only_empty=body.only_empty))
+
+
+# ================================================================== Project Figures
+@app.get("/api/v1/projects/{pid}/figures")
+def list_project_figures(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
+    proj = auth.require_project_access(pid, user)
+    owner = str(proj.get("user_id") or user.id)
+    files = blob_store.list_project_files("figures", owner, pid)
+    for f in files:
+        f["url"] = f"/api/v1/projects/{pid}/figures/{quote(f['stored'])}"
+        f["markdown"] = f"![图片说明](figure://{f['stored']})"
+    return ok(files)
+
+
+@app.post("/api/v1/projects/{pid}/figures")
+async def upload_project_figure(
+    pid: str,
+    file: UploadFile = File(...),
+    caption: str = Query("", max_length=80),
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    if is_web_mode():
+        ratelimit.check_rate_limit(f"figure:{user.id}", 40, 3600)
+    proj = auth.require_project_access(pid, user)
+    name = file.filename or "figure.png"
+    m = re.search(r"\.(png|jpg|jpeg|webp)$", name, re.I)
+    if not m:
+        raise HTTPException(400, "仅支持上传 .png / .jpg / .jpeg / .webp 图片")
+    data = await file.read()
+    if len(data) > MAX_FIGURE_BYTES:
+        raise HTTPException(413, "图片文件过大（上限 10MB）")
+    ext = m.group(1).lower()
+    stored = f"{storage.new_id()}.{ext}"
+    owner = str(proj.get("user_id") or user.id)
+    blob_store.save_bytes("figures", owner, pid, stored, data)
+    cap = (caption or re.sub(r"\.[^.]+$", "", name)).strip() or "实验结果图"
+    return ok({
+        "stored": stored,
+        "size": len(data),
+        "url": f"/api/v1/projects/{pid}/figures/{quote(stored)}",
+        "markdown": f"![{cap}](figure://{stored})",
+    })
+
+
+@app.get("/api/v1/projects/{pid}/figures/{stored}")
+def get_project_figure(
+    pid: str,
+    stored: str,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    proj = auth.require_project_access(pid, user)
+    owner = str(proj.get("user_id") or user.id)
+    try:
+        path = blob_store.target_path("figures", owner, pid, stored, create=False)
+    except ValueError as exc:
+        raise HTTPException(400, "非法文件名") from exc
+    if not path.exists() or not path.is_file():
+        raise HTTPException(404, "图片不存在")
+    ext = path.suffix.lower().lstrip(".")
+    media_map = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
+    return FileResponse(path, media_type=media_map.get(ext, "application/octet-stream"))
 
 
 # ================================================================== Pipeline protocol (Mode B)

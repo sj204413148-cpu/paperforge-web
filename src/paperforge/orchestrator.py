@@ -342,7 +342,11 @@ def merge_results(pid: str, results: list[str], auto_fix_terms: bool = False) ->
                 continue
             if consistency.count_chars(body) < 30:
                 continue
-            storage.update_section(target["id"], {"content": body, "status": "done"})
+            storage.update_section(
+                target["id"],
+                {"content": body, "status": "done"},
+                snapshot_reason="ai_write",
+            )
             filled.append({"id": target["id"], "heading": target["heading"],
                            "words": consistency.count_chars(body)})
 
@@ -463,7 +467,11 @@ def apply_edit(pid: str, sections_map: dict[str, str], abstract: dict[str, Any] 
         if not sec or consistency.count_chars(text) < 30:
             unknown.append(heading)
             continue
-        storage.update_section(sec["id"], {"content": text, "status": "done"})
+        storage.update_section(
+            sec["id"],
+            {"content": text, "status": "done"},
+            snapshot_reason="ai_edit",
+        )
         updated.append(sec["heading"])
     if abstract:
         storage.update_project_meta(pid, {"abstract": AbstractBundle.model_validate(abstract).model_dump()})

@@ -1,8 +1,10 @@
 """Pluggable Word layout templates (built-ins + per-tenant DB in web mode + local JSON files)."""
 from __future__ import annotations
 
+import io
 import json
 import re
+from collections import Counter
 from typing import Any
 
 from . import storage
@@ -246,3 +248,164 @@ def delete_template(name: str, user_id: str = "local") -> bool:
         path.unlink()
         return True
     return False
+
+
+def _read_style_eastasia_font(style) -> str:
+    try:
+        rpr = style.element.rPr
+        if rpr is not None:
+            rfonts = rpr.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}rFonts")
+            if rfonts is not None:
+                val = rfonts.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}eastAsia")
+                if val:
+                    return val.strip()
+    except Exception:
+        pass
+    try:
+        if style.font.name:
+            return str(style.font.name).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _read_run_fonts(run) -> tuple[str, str, float | None]:
+    cn = en = ""
+    size = None
+    try:
+        rpr = run._r.rPr
+        if rpr is not None:
+            rfonts = rpr.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}rFonts")
+            if rfonts is not None:
+                cn = (rfonts.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}eastAsia") or "").strip()
+                en = (rfonts.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ascii") or "").strip()
+    except Exception:
+        pass
+    try:
+        if run.font.size is not None:
+            size = round(float(run.font.size.pt), 1)
+    except Exception:
+        pass
+    return cn, en, size
+
+
+def extract_template_from_docx(data: bytes, name: str = "", description: str = "") -> dict[str, Any]:
+    """Extract page margins, body/heading fonts, font sizes, line spacing, and indent from a sample .docx."""
+    from docx import Document
+
+    doc = Document(io.BytesIO(data))
+    extracted: list[str] = []
+    out: dict[str, Any] = {
+        **BASE_TEMPLATE,
+        "name": (name or "").strip()[:40] or "自定义提取模板",
+        "description": (description or "从上传的样例 .docx 自动提取").strip()[:200],
+    }
+
+    # 1. Margins from first body-like section (prefer last section if multiple)
+    sec = doc.sections[-1] if doc.sections else None
+    if sec is not None:
+        try:
+            out["margin_top_cm"] = round(max(1.0, min(5.0, sec.top_margin.cm)), 2)
+            out["margin_bottom_cm"] = round(max(1.0, min(5.0, sec.bottom_margin.cm)), 2)
+            out["margin_left_cm"] = round(max(1.0, min(5.0, sec.left_margin.cm)), 2)
+            out["margin_right_cm"] = round(max(1.0, min(5.0, sec.right_margin.cm)), 2)
+            extracted.append("页边距")
+        except Exception:
+            pass
+        try:
+            hdr_text = " ".join(p.text.strip() for p in sec.header.paragraphs if p.text.strip())
+            if hdr_text and len(hdr_text) <= 40:
+                out["header_text"] = hdr_text
+                extracted.append("页眉文本")
+        except Exception:
+            pass
+
+    # 2. Sample body paragraphs & heading styles
+    cn_counter: Counter[str] = Counter()
+    en_counter: Counter[str] = Counter()
+    size_counter: Counter[float] = Counter()
+    line_samples: list[float] = []
+    indent_samples: list[float] = []
+
+    for p in doc.paragraphs[:180]:
+        txt = (p.text or "").strip()
+        if len(txt) < 12:
+            continue
+        st_name = (p.style.name or "").lower() if p.style else ""
+        if "heading" in st_name or "toc" in st_name or "title" in st_name:
+            continue
+        for r in p.runs:
+            if not (r.text or "").strip():
+                continue
+            cn, en, sz = _read_run_fonts(r)
+            if cn:
+                cn_counter[cn] += len(r.text)
+            if en and not re.search(r"[\u4e00-\u9fa5]", r.text):
+                en_counter[en] += len(r.text)
+            if sz and 8 <= sz <= 18:
+                size_counter[sz] += len(r.text)
+        pf = p.paragraph_format
+        if pf.line_spacing is not None:
+            try:
+                ls = float(pf.line_spacing)
+                if 1.0 <= ls <= 3.0:
+                    line_samples.append(round(ls, 2))
+            except Exception:
+                pass
+        if pf.first_line_indent is not None:
+            try:
+                ind_pt = float(pf.first_line_indent.pt)
+                if 6 <= ind_pt <= 48:
+                    indent_samples.append(ind_pt)
+            except Exception:
+                pass
+
+    normal_font = _read_style_eastasia_font(doc.styles["Normal"]) if "Normal" in doc.styles else ""
+    if cn_counter:
+        out["body_font"] = cn_counter.most_common(1)[0][0]
+        extracted.append("正文中文字体")
+    elif normal_font:
+        out["body_font"] = normal_font
+        extracted.append("正文中文字体")
+
+    if en_counter:
+        out["en_font"] = en_counter.most_common(1)[0][0]
+        extracted.append("西文字体")
+
+    if size_counter:
+        out["size"] = float(size_counter.most_common(1)[0][0])
+        extracted.append("正文字号")
+    elif "Normal" in doc.styles and doc.styles["Normal"].font.size:
+        out["size"] = round(float(doc.styles["Normal"].font.size.pt), 1)
+        extracted.append("正文字号")
+
+    if line_samples:
+        out["line"] = round(max(1.0, min(2.5, Counter(line_samples).most_common(1)[0][0])), 2)
+        extracted.append("行距")
+
+    if indent_samples:
+        base_sz = float(out["size"] or 12)
+        est_chars = round(Counter(indent_samples).most_common(1)[0][0] / max(8.0, base_sz) * 2) / 2
+        out["indent"] = max(0.0, min(4.0, est_chars))
+        extracted.append("首行缩进")
+
+    h_fonts: Counter[str] = Counter()
+    for lvl, key in ((1, "h1_size"), (2, "h2_size"), (3, "h3_size")):
+        st_name = f"Heading {lvl}"
+        if st_name in doc.styles:
+            st = doc.styles[st_name]
+            hf = _read_style_eastasia_font(st)
+            if hf:
+                h_fonts[hf] += 1
+                out[f"h{lvl}_font"] = hf
+            if st.font.size is not None:
+                sz = round(float(st.font.size.pt), 1)
+                if 9 <= sz <= 28:
+                    out[key] = sz
+                    extracted.append(f"{lvl}级标题字号")
+    if h_fonts:
+        out["title_font"] = h_fonts.most_common(1)[0][0]
+        extracted.append("标题字体")
+
+    out["extracted_fields"] = list(dict.fromkeys(extracted))
+    return out

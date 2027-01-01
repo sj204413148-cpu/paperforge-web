@@ -2,16 +2,20 @@
 (() => {
   'use strict';
 
+  const U = window.WenshuUtils || {};
   const ONBOARD_DONE_KEY = 'wenshu_onboard_done';
   const GUIDE_HIDE_KEY = 'wenshu_guide_strip_hidden';
 
   function safeGetStorage(key) {
+    if (U.safeGetStorage) return U.safeGetStorage(key);
     try { return localStorage.getItem(key); } catch { return null; }
   }
   function safeSetStorage(key, val) {
+    if (U.safeSetStorage) { U.safeSetStorage(key, val); return; }
     try { localStorage.setItem(key, val); } catch {}
   }
   function safeRemoveStorage(key) {
+    if (U.safeRemoveStorage) { U.safeRemoveStorage(key); return; }
     try { localStorage.removeItem(key); } catch {}
   }
 
@@ -35,12 +39,18 @@
     searchResults: [],
     es: null,
     lastSeq: -1,
+    sseRetry: 0,
+    sseRetryTimer: null,
+    sseFinished: false,
     modeBStage: null,
     consoleOpen: true,
     codeTimer: null,
+    resetCodeTimer: null,
     onboardStep: 0,
     guideAction: null,
     demoCreating: false,
+    editingRefId: null,
+    secDirty: false,
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -645,6 +655,8 @@
   }
 
   function closeStream() {
+    clearTimeout(S.sseRetryTimer);
+    S.sseRetryTimer = null;
     if (S.es) { S.es.close(); S.es = null; }
   }
 
@@ -682,11 +694,15 @@
     }
   }
 
-  function attachJobStream(pid, jobId = '', afterSeq = -1) {
+  function attachJobStream(pid, jobId = '', afterSeq = -1, isReconnect = false) {
     closeStream();
+    if (!isReconnect) {
+      S.sseRetry = 0;
+      S.sseFinished = false;
+    }
     $('#consoleWrap').classList.remove('hidden');
     $('#consoleDot').className = 'dot running';
-    $('#consoleStatus').textContent = '已连接实时事件流…';
+    $('#consoleStatus').textContent = isReconnect ? `重连实时事件流（第 ${S.sseRetry} 次）…` : '已连接实时事件流…';
     const qs = new URLSearchParams({ after: String(afterSeq) });
     if (jobId) qs.set('job_id', jobId);
     const es = new EventSource(`/api/v1/projects/${pid}/run/events?${qs.toString()}`);
@@ -696,6 +712,7 @@
       try {
         const obj = JSON.parse(e.data || '{}');
         if (typeof obj.seq === 'number' && obj.seq > S.lastSeq) S.lastSeq = obj.seq;
+        S.sseRetry = 0;
         return obj;
       } catch { return {}; }
     };
@@ -733,6 +750,7 @@
       if (S.project && S.project.id === pid) await refreshSilent(pid);
     });
     es.addEventListener('job_done', async () => {
+      S.sseFinished = true;
       $('#consoleDot').className = 'dot done';
       $('#consoleStatus').textContent = '任务全部完成';
       appendConsole('DONE', 'done', '流水线执行完成');
@@ -742,6 +760,7 @@
       toast('多智能体任务完成');
     });
     es.addEventListener('job_cancelled', async () => {
+      S.sseFinished = true;
       $('#consoleDot').className = 'dot';
       $('#consoleStatus').textContent = '任务已取消';
       appendConsole('CANCEL', '', '任务已由用户取消');
@@ -750,6 +769,7 @@
       if (isWeb()) await refreshMe().catch(() => {});
     });
     es.addEventListener('job_error', async (e) => {
+      S.sseFinished = true;
       const d = parse(e);
       $('#consoleDot').className = 'dot error';
       $('#consoleStatus').textContent = '任务异常结束';
@@ -759,12 +779,37 @@
       if (isWeb()) await refreshMe().catch(() => {});
       toast(d.message || '任务执行失败', true);
     });
-    es.addEventListener('end', () => { closeStream(); });
+    es.addEventListener('end', () => { S.sseFinished = true; closeStream(); });
     es.onerror = () => {
-      if (S.es) {
-        $('#consoleStatus').textContent = '连接断开或任务已结束';
-        closeStream();
+      if (!S.es) return;
+      es.close();
+      S.es = null;
+      if (S.sseFinished || !S.project || S.project.id !== pid) return;
+      if (S.sseRetry >= 6) {
+        $('#consoleStatus').textContent = '实时流多次重连失败，可刷新页面续看进度';
+        return;
       }
+      S.sseRetry += 1;
+      const delayMs = Math.min(10000, 1000 * Math.pow(1.6, S.sseRetry - 1));
+      $('#consoleStatus').textContent = `连接波动，${Math.round(delayMs / 1000)}s 后自动续连…`;
+      S.sseRetryTimer = setTimeout(async () => {
+        if (S.sseFinished || !S.project || S.project.id !== pid) return;
+        if (isWeb()) {
+          await fetch('/api/v1/auth/refresh', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+        }
+        try {
+          const st = await api(`/api/v1/projects/${pid}`);
+          const job = st.job;
+          if (!job || !['queued', 'running'].includes(job.status)) {
+            S.sseFinished = true;
+            await loadProject(pid);
+            return;
+          }
+          attachJobStream(pid, job.job_id || job.id || jobId, S.lastSeq, true);
+        } catch {
+          attachJobStream(pid, jobId, S.lastSeq, true);
+        }
+      }, delayMs);
     };
   }
 
@@ -938,7 +983,12 @@
         </td>
         <td>${esc(r.year || '-')}</td>
         <td><span class="pill pill-muted">${esc(r.origin || 'local')}</span></td>
-        <td><button class="btn btn-xs btn-ghost" data-rdel="${esc(r.id)}">删除</button></td>
+        <td style="white-space:nowrap">
+          <button class="btn btn-xs btn-ghost" data-rmove="${esc(r.id)}" data-dir="-1" title="上移">↑</button>
+          <button class="btn btn-xs btn-ghost" data-rmove="${esc(r.id)}" data-dir="1" title="下移">↓</button>
+          <button class="btn btn-xs btn-ghost" data-redit="${esc(r.id)}">编辑</button>
+          <button class="btn btn-xs btn-ghost" data-rdel="${esc(r.id)}">删除</button>
+        </td>
       </tr>`;
     }).join('');
     $$('[data-rtog]', tbody).forEach((chk) => {
@@ -947,6 +997,39 @@
           await api(`/api/v1/references/${chk.dataset.rtog}`, { method: 'PATCH', body: { selected: chk.checked } });
           await refreshSilent(S.project.id);
         } catch (e) { toast(e.message, true); }
+      });
+    });
+    $$('[data-rmove]', tbody).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = S.references.findIndex((x) => x.id === btn.dataset.rmove);
+        const dir = Number(btn.dataset.dir);
+        const to = idx + dir;
+        if (idx < 0 || to < 0 || to >= S.references.length) return;
+        const ids = S.references.map((x) => x.id);
+        [ids[idx], ids[to]] = [ids[to], ids[idx]];
+        try {
+          await api(`/api/v1/projects/${S.project.id}/references/order`, { method: 'PUT', body: { ids } });
+          await refreshSilent(S.project.id);
+        } catch (e) { toast(e.message, true); }
+      });
+    });
+    $$('[data-redit]', tbody).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const r = S.references.find((x) => x.id === btn.dataset.redit);
+        if (!r) return;
+        S.editingRefId = r.id;
+        $('#erTitle').value = r.title || '';
+        $('#erAuthors').value = r.authors || '';
+        $('#erSource').value = r.source || '';
+        $('#erYear').value = r.year || '';
+        $('#erKind').value = r.kind || '学术期刊';
+        $('#erVolume').value = r.volume || '';
+        $('#erIssue').value = r.issue || '';
+        $('#erPages').value = r.pages || '';
+        $('#erDoi').value = r.doi || '';
+        $('#erUrl').value = r.url || '';
+        $('#erAbstract').value = r.abstract || '';
+        openModal('modalEditRef');
       });
     });
     $$('[data-rdel]', tbody).forEach((btn) => {
@@ -1014,7 +1097,13 @@
       }).join('');
       $$('.sec-nav-item', nav).forEach((el) => {
         el.addEventListener('click', () => {
-          S.selectedSecId = el.dataset.sid;
+          const nextId = el.dataset.sid;
+          if (nextId === S.selectedSecId) return;
+          if (S.secDirty && !confirm('当前章节有未保存的本地修改（已暂存本地草稿），确定切换吗？')) {
+            return;
+          }
+          S.secDirty = false;
+          S.selectedSecId = nextId;
           renderWriteTab();
         });
       });
@@ -1026,8 +1115,26 @@
       $('#seHeading').value = cur.heading || '';
       $('#seTargetWords').value = cur.target_words || 600;
       $('#seIntent').value = cur.intent || '';
-      $('#seContent').value = cur.content || '';
-      $('#seCharCount').textContent = `${countChars(cur.content)} 字`;
+      const serverContent = cur.content || '';
+      const draft = U.loadDraft ? U.loadDraft(cur.id) : null;
+      const hint = $('#seDraftHint');
+      if (draft && draft.content !== serverContent) {
+        $('#seContent').value = draft.content;
+        S.secDirty = true;
+        if (hint) {
+          hint.innerHTML = `已自动恢复本地未保存草稿 · <button id="btnDiscardDraft" type="button" class="link-btn">丢弃草稿</button>`;
+          $('#btnDiscardDraft')?.addEventListener('click', () => {
+            U.clearDraft?.(cur.id);
+            S.secDirty = false;
+            renderWriteTab();
+          });
+        }
+      } else {
+        $('#seContent').value = serverContent;
+        S.secDirty = false;
+        if (hint) hint.textContent = '';
+      }
+      $('#seCharCount').textContent = `${countChars($('#seContent').value)} 字`;
     }
 
     const abs = (S.project.meta || {}).abstract || {};
@@ -1153,6 +1260,8 @@
     $('#localOnlyTimeout').classList.toggle('hidden', web);
     $('#localOnlyConcurrency').classList.toggle('hidden', web);
     $('#localSourcesCard').classList.toggle('hidden', web);
+    $('#changePwdBox')?.classList.toggle('hidden', !web);
+    if ($('#llmTestResult')) $('#llmTestResult').textContent = '';
     $('#settingsModalTitle').textContent = web ? '个人模型与 BYOK 设置' : '模型与数据源设置';
 
     if (web) {
@@ -1338,20 +1447,35 @@
       return;
     }
     $('#adminUsersWrap').innerHTML = `<table class="data-table">
-      <thead><tr><th>邮箱</th><th>昵称</th><th>角色</th><th>项目数</th><th>积分余额</th><th>调额</th></tr></thead>
+      <thead><tr><th>邮箱</th><th>昵称</th><th>角色</th><th>状态</th><th>项目数</th><th>积分余额</th><th>操作</th></tr></thead>
       <tbody>${users.map((u) => `<tr>
         <td>${esc(u.email)}</td>
         <td>${esc(u.username)}</td>
         <td><span class="pill ${u.role === 'admin' ? '' : 'pill-muted'}">${esc(u.role)}</span></td>
+        <td><span class="pill ${u.is_active ? 'pill-ok' : 'pill-err'}">${u.is_active ? '正常' : '已禁用'}</span></td>
         <td>${u.project_count || 0}</td>
         <td><strong>${u.credit_balance}</strong></td>
         <td style="white-space:nowrap">
           <button class="btn btn-xs btn-ghost" data-adm-grant="${esc(u.id)}" data-delta="10000">+1万</button>
           <button class="btn btn-xs btn-ghost" data-adm-grant="${esc(u.id)}" data-delta="50000">+5万</button>
           <button class="btn btn-xs btn-ghost" data-adm-custom="${esc(u.id)}">自定义</button>
+          ${u.id === S.user?.id ? '' : `<button class="btn btn-xs btn-ghost" data-adm-status="${esc(u.id)}" data-next="${u.is_active ? '0' : '1'}">${u.is_active ? '禁用' : '解禁'}</button>`}
         </td>
       </tr>`).join('')}</tbody>
     </table>`;
+    $$('[data-adm-status]', $('#adminUsersWrap')).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const nextActive = btn.dataset.next === '1';
+        if (!nextActive && !confirm('确定禁用该用户？禁用后将立即踢下线并吊销其 API 令牌。')) return;
+        try {
+          await api(`/api/v1/admin/users/${btn.dataset.admStatus}/status`, {
+            method: 'PATCH', body: { is_active: nextActive },
+          });
+          await loadAdminUsers($('#admUserQuery').value.trim());
+          toast(nextActive ? '已解禁用户' : '已禁用用户');
+        } catch (e) { toast(e.message, true); }
+      });
+    });
     $$('[data-adm-grant]', $('#adminUsersWrap')).forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
@@ -1557,6 +1681,114 @@
     $('#btnOpenSettings').addEventListener('click', openSettingsModal);
     $('#btnWelcomeSettings').addEventListener('click', openSettingsModal);
     $('#btnSaveSettings').addEventListener('click', saveSettings);
+    $('#btnTestLlm')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const out = $('#llmTestResult');
+      btn.disabled = true;
+      if (out) out.textContent = '正在探测连通性…';
+      try {
+        const res = await api('/api/v1/me/llm-test', {
+          method: 'POST',
+          body: {
+            use_byok: isWeb() ? $('#cfgUseByok').checked : true,
+            base_url: $('#cfgBaseUrl').value.trim(),
+            api_key: $('#cfgApiKey').value.trim(),
+            llm_model: $('#cfgModel').value.trim() || 'deepseek-chat',
+          },
+        });
+        if (out) out.textContent = `✅ 连通正常（${res.model} · ${res.latency_ms}ms）`;
+        toast('模型接口连通测试通过');
+      } catch (err) {
+        if (out) out.textContent = `❌ ${err.message}`;
+        toast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $('#btnChangePwd')?.addEventListener('click', async () => {
+      const oldPwd = $('#chgOldPwd').value;
+      const newPwd = $('#chgNewPwd').value;
+      if (!oldPwd || newPwd.length < 8) { toast('请输入原密码及至少 8 位新密码', true); return; }
+      try {
+        await api('/api/v1/me/change-password', {
+          method: 'POST', body: { old_password: oldPwd, new_password: newPwd },
+        });
+        $('#chgOldPwd').value = '';
+        $('#chgNewPwd').value = '';
+        toast('密码修改成功');
+      } catch (err) { toast(err.message, true); }
+    });
+    $('#btnOpenLegalAuth')?.addEventListener('click', () => openModal('modalLegal'));
+    $('#btnOpenLegalFooter')?.addEventListener('click', () => openModal('modalLegal'));
+    $('#btnAdminCleanup')?.addEventListener('click', async () => {
+      if (!confirm('确认清理 30 天前的过期令牌/验证码/历史任务事件及 7 天前的旧导出文件？')) return;
+      try {
+        const res = await api('/api/v1/admin/cleanup?days=30&export_days=7', { method: 'POST' });
+        toast(`清理完成：令牌 ${res.refresh_tokens}、验证码 ${res.email_verifications}、事件 ${res.job_events}、旧导出 ${res.old_exports}`);
+      } catch (e) { toast(e.message, true); }
+    });
+    $('#btnEstimateRun')?.addEventListener('click', async () => {
+      if (!S.project) return;
+      try {
+        const res = await api(`/api/v1/projects/${S.project.id}/estimate`, {
+          method: 'POST', body: { stages: ['plan', 'literature', 'write', 'review', 'edit'] },
+        });
+        const modeTxt = res.billing_mode === 'platform'
+          ? `预计消耗 ${res.estimated_credits_min}～${res.estimated_credits_max} 积分（当前余额 ${res.current_balance}）`
+          : `当前为 ${res.billing_mode === 'byok' ? 'BYOK 自有密钥' : '本地'}模式（不消耗平台积分）`;
+        toast(`预估 Token：${res.estimated_tokens_min}～${res.estimated_tokens_max} · ${modeTxt}`);
+      } catch (e) { toast(e.message, true); }
+    });
+    $('#tplDocxInput')?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const t = await api('/api/v1/templates/extract-docx', { method: 'POST', formData: fd });
+        $('#tplName').value = t.name || '';
+        $('#tplDesc').value = t.description || '';
+        $('#tplTitleFont').value = t.title_font || '黑体';
+        $('#tplBodyFont').value = t.body_font || '宋体';
+        $('#tplEnFont').value = t.en_font || 'Times New Roman';
+        $('#tplSize').value = t.size || 12;
+        $('#tplLine').value = t.line || 1.5;
+        $('#tplIndent').value = t.indent ?? 2;
+        $('#tplMarginTB').value = t.margin_top_cm || 2.54;
+        $('#tplMarginLR').value = t.margin_left_cm || 3.17;
+        toast(`已提取：${(t.extracted_fields || []).join('、') || '基础参数'}，核对后点「保存模板」即可`);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        e.target.value = '';
+      }
+    });
+    $('#btnSaveEditRef')?.addEventListener('click', async () => {
+      if (!S.editingRefId) return;
+      const title = $('#erTitle').value.trim();
+      if (title.length < 2) { toast('题名至少 2 个字', true); return; }
+      try {
+        await api(`/api/v1/references/${S.editingRefId}`, {
+          method: 'PATCH',
+          body: {
+            title,
+            authors: $('#erAuthors').value.trim(),
+            source: $('#erSource').value.trim(),
+            year: $('#erYear').value.trim(),
+            kind: $('#erKind').value,
+            volume: $('#erVolume').value.trim(),
+            issue: $('#erIssue').value.trim(),
+            pages: $('#erPages').value.trim(),
+            doi: $('#erDoi').value.trim(),
+            url: $('#erUrl').value.trim(),
+            abstract: $('#erAbstract').value.trim(),
+          },
+        });
+        closeModal('modalEditRef');
+        await refreshSilent(S.project.id);
+        toast('文献题录已更新');
+      } catch (err) { toast(err.message, true); }
+    });
     $('#btnOpenTemplates').addEventListener('click', openTemplatesModal);
     $('#creditBadge').addEventListener('click', openCreditsModal);
     $('#btnOpenTokens').addEventListener('click', openTokensModal);
@@ -1579,6 +1811,7 @@
       $('#authTabRegister').classList.remove('active');
       $('#authLoginForm').classList.remove('hidden');
       $('#authRegisterForm').classList.add('hidden');
+      $('#authResetForm')?.classList.add('hidden');
     });
     $('#authTabRegister').addEventListener('click', () => {
       setAuthErr('');
@@ -1586,6 +1819,66 @@
       $('#authTabLogin').classList.remove('active');
       $('#authRegisterForm').classList.remove('hidden');
       $('#authLoginForm').classList.add('hidden');
+      $('#authResetForm')?.classList.add('hidden');
+    });
+    $('#btnForgotPwd')?.addEventListener('click', () => {
+      setAuthErr('');
+      $('#authLoginForm').classList.add('hidden');
+      $('#authRegisterForm').classList.add('hidden');
+      $('#authResetForm')?.classList.remove('hidden');
+      if (!$('#rstEmail').value.trim()) $('#rstEmail').value = $('#loginEmail').value.trim();
+    });
+    $('#btnBackToLogin')?.addEventListener('click', () => {
+      setAuthErr('');
+      $('#authResetForm')?.classList.add('hidden');
+      $('#authTabLogin').classList.add('active');
+      $('#authTabRegister').classList.remove('active');
+      $('#authLoginForm').classList.remove('hidden');
+    });
+    $('#btnSendResetCode')?.addEventListener('click', async () => {
+      setAuthErr('');
+      const email = $('#rstEmail').value.trim();
+      if (!email) { setAuthErr('请先填写注册邮箱'); return; }
+      const btn = $('#btnSendResetCode');
+      btn.disabled = true;
+      try {
+        await api('/api/v1/auth/send-code', { method: 'POST', body: { email, purpose: 'reset_password' } });
+        toast('如果邮箱已注册，重置验证码已发送');
+        let sec = 60;
+        clearInterval(S.resetCodeTimer);
+        btn.textContent = `${sec}s 后重发`;
+        S.resetCodeTimer = setInterval(() => {
+          sec -= 1;
+          if (sec <= 0) {
+            clearInterval(S.resetCodeTimer);
+            btn.disabled = false;
+            btn.textContent = '发送验证码';
+          } else {
+            btn.textContent = `${sec}s 后重发`;
+          }
+        }, 1000);
+      } catch (e) {
+        btn.disabled = false;
+        setAuthErr(e.message);
+      }
+    });
+    $('#btnDoResetPwd')?.addEventListener('click', async () => {
+      setAuthErr('');
+      try {
+        await api('/api/v1/auth/reset-password', {
+          method: 'POST',
+          body: {
+            email: $('#rstEmail').value.trim(),
+            email_code: $('#rstCode').value.trim(),
+            new_password: $('#rstNewPassword').value,
+          },
+        });
+        toast('密码已重置，请使用新密码登录');
+        $('#loginEmail').value = $('#rstEmail').value.trim();
+        $('#loginPassword').value = '';
+        $('#authResetForm')?.classList.add('hidden');
+        $('#authLoginForm').classList.remove('hidden');
+      } catch (e) { setAuthErr(e.message); }
     });
     $('#btnDoLogin').addEventListener('click', async () => {
       setAuthErr('');
@@ -1948,8 +2241,16 @@
       only_empty: false, group_size: Number($('#wGroupSize').value) || 2,
     }));
     $('#btnModeBWrite').addEventListener('click', () => openModeB('write'));
+    const saveDraftDebounced = (U.debounce ? U.debounce : (fn) => fn)((sid, val) => {
+      if (sid && U.saveDraft) U.saveDraft(sid, val);
+    }, 350);
     $('#seContent').addEventListener('input', () => {
-      $('#seCharCount').textContent = `${countChars($('#seContent').value)} 字`;
+      const val = $('#seContent').value;
+      $('#seCharCount').textContent = `${countChars(val)} 字`;
+      S.secDirty = true;
+      const hint = $('#seDraftHint');
+      if (hint) hint.textContent = '有未保存修改（已自动暂存本地草稿）';
+      saveDraftDebounced(S.selectedSecId, val);
     });
     $('#btnSaveSection').addEventListener('click', async () => {
       if (!S.selectedSecId) return;
@@ -1963,9 +2264,82 @@
             content: $('#seContent').value,
           },
         });
+        U.clearDraft?.(S.selectedSecId);
+        S.secDirty = false;
         await refreshSilent(S.project.id);
-        toast('章节已保存');
+        toast('章节已保存（已自动保留历史快照）');
       } catch (e) { toast(e.message, true); }
+    });
+    $('#btnInsertFormula')?.addEventListener('click', () => {
+      const ta = $('#seContent');
+      const snippet = '\n\n$$ y = \\alpha x^2 + \\beta x + \\epsilon $$\n\n';
+      const start = ta.selectionStart || ta.value.length;
+      ta.value = ta.value.slice(0, start) + snippet + ta.value.slice(ta.selectionEnd || start);
+      ta.dispatchEvent(new Event('input'));
+      ta.focus();
+      toast('已插入公式模板，导出 Word 时自动居中编号');
+    });
+    $('#secFigureInput')?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file || !S.project) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const res = await api(`/api/v1/projects/${S.project.id}/figures`, { method: 'POST', formData: fd });
+        const ta = $('#seContent');
+        const snippet = `\n\n${res.markdown}\n\n`;
+        const start = ta.selectionStart || ta.value.length;
+        ta.value = ta.value.slice(0, start) + snippet + ta.value.slice(ta.selectionEnd || start);
+        ta.dispatchEvent(new Event('input'));
+        toast('图片已安全上传并插入正文（导出 Word 自动图题编号）');
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        e.target.value = '';
+      }
+    });
+    $('#btnSecHistory')?.addEventListener('click', async () => {
+      if (!S.selectedSecId) return;
+      try {
+        const list = await api(`/api/v1/sections/${S.selectedSecId}/revisions?limit=8`);
+        const box = $('#secHistoryList');
+        const reasonMap = {
+          manual: '手动保存前',
+          ai_write: 'AI 写作覆盖前',
+          ai_edit: 'AI 统合覆盖前',
+          before_restore: '回滚前备份',
+        };
+        if (!list.length) {
+          box.innerHTML = '<div class="empty-hint">暂无历史快照（后续保存或 AI 重写会自动留存）</div>';
+        } else {
+          box.innerHTML = list.map((rv) => `
+            <div class="rev-item">
+              <div class="rev-item-head">
+                <div>
+                  <span class="pill pill-muted">${esc(reasonMap[rv.reason] || rv.reason)}</span>
+                  <span class="muted" style="font-size:11.5px;margin-left:6px">${esc(U.formatTime ? U.formatTime(rv.created_at) : '')} · ${countChars(rv.content)} 字</span>
+                </div>
+                <button class="btn btn-xs btn-primary" data-rev-restore="${esc(rv.id)}" type="button">恢复此版本</button>
+              </div>
+              <pre>${esc((rv.content || '').slice(0, 320))}${(rv.content || '').length > 320 ? '…' : ''}</pre>
+            </div>
+          `).join('');
+          $$('[data-rev-restore]', box).forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              if (!confirm('确认恢复该历史版本？当前内容会先自动备份。')) return;
+              try {
+                await api(`/api/v1/sections/${S.selectedSecId}/revisions/${btn.dataset.revRestore}/restore`, { method: 'POST' });
+                U.clearDraft?.(S.selectedSecId);
+                S.secDirty = false;
+                closeModal('modalSecHistory');
+                await refreshSilent(S.project.id);
+                toast('已恢复所选历史版本');
+              } catch (err) { toast(err.message, true); }
+            });
+          });
+        }
+        openModal('modalSecHistory');
+      } catch (err) { toast(err.message, true); }
     });
     $('#btnRewriteSection').addEventListener('click', () => {
       if (!S.selectedSecId) return;

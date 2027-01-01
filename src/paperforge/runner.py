@@ -400,7 +400,11 @@ class AgentRunner:
                 if not report["filled"] and len(task["sections"]) == 1:
                     cleaned = orchestrator.clean_body(text)
                     if consistency.count_chars(cleaned) >= 30:
-                        storage.update_section(task["sections"][0]["id"], {"content": cleaned, "status": "done"})
+                        storage.update_section(
+                            task["sections"][0]["id"],
+                            {"content": cleaned, "status": "done"},
+                            snapshot_reason="ai_write",
+                        )
                         report["filled"] = 1
                         latest = storage.list_sections(self.pid)
                         if all(
@@ -417,7 +421,22 @@ class AgentRunner:
                 await self._agent_event("write", "error", str(exc), agent=name, task_id=task["task_id"])
                 return {"task_id": task["task_id"], "ok": False, "error": str(exc)}
 
-        results = await asyncio.gather(*(_one(t) for t in tasks))
+        low_balance_serial = False
+        if self.billing_mode == "platform":
+            user_row = storage.get_user_by_id(self.user_id)
+            bal = int((user_row or {}).get("credit_balance") or 0)
+            threshold = max(billing.effective_min_start_credits() * 4, 2000)
+            low_balance_serial = bal < threshold
+
+        if low_balance_serial and len(tasks) > 1:
+            await self._agent_event("write", "progress", "当前积分余量偏紧，已自动降级为顺序单并发写作以防超扣")
+            results = []
+            for t in tasks:
+                results.append(await _one(t))
+                if self.quota_exhausted:
+                    break
+        else:
+            results = await asyncio.gather(*(_one(t) for t in tasks))
         if self.quota_exhausted:
             raise billing.InsufficientCreditsError("平台积分余额已耗尽，已完成分片已保留。请补充额度或开启 BYOK 继续。")
         failed = [r for r in results if not r["ok"]]

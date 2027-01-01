@@ -44,6 +44,10 @@ def main() -> None:
     grant_cmd.add_argument("--amount", type=int, required=True)
     grant_cmd.add_argument("--reason", default="管理员 CLI 调整额度")
 
+    cleanup_cmd = sub.add_parser("cleanup", help="清理过期令牌、验证码、历史任务事件与旧导出文件")
+    cleanup_cmd.add_argument("--days", type=int, default=30, help="数据库过期记录保留天数")
+    cleanup_cmd.add_argument("--export-days", type=int, default=7, help="导出临时文件保留天数")
+
     args = parser.parse_args()
 
     if args.cmd in (None, "serve"):
@@ -86,6 +90,18 @@ def main() -> None:
             sys.exit(1)
         new_bal = storage.adjust_user_credits(str(u["id"]), args.amount, args.reason)
         print(f"已调整 {email} 额度 {args.amount:+d}，当前余额：{new_bal}")
+        return
+
+    if args.cmd == "cleanup":
+        from .blob import blob_store
+
+        db_res = storage.cleanup_expired_records(retention_days=args.days)
+        exp_removed = blob_store.cleanup_old_exports(max_age_days=args.export_days)
+        print(
+            f"清理完成：refresh_tokens={db_res['refresh_tokens']}，"
+            f"email_verifications={db_res['email_verifications']}，"
+            f"job_events={db_res['job_events']}，旧导出文件={exp_removed}"
+        )
 
 
 if __name__ == "__main__":
