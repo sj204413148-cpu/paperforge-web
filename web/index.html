@@ -1,0 +1,1165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>文枢 · 多智能体协同科研写作工作台</title>
+  <link rel="stylesheet" href="/css/app.css?v=2.4.6" />
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="aurora-curtain"></div>
+    <div class="ambient-grid"></div>
+    <div class="ambient-grain"></div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">枢</div>
+      <div>
+        <div class="brand-title">文枢 <span class="ver">v2</span></div>
+        <div class="brand-sub">多智能体协同科研写作工作台</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="llmBadge" class="badge warn">检测配置中…</span>
+      <button id="btnOpenLanding" class="btn btn-ghost" type="button" title="预览产品登录介绍页">✨ 介绍页</button>
+      <button id="btnOpenGuide" class="btn btn-ghost" type="button" title="打开新手上手引导">📖 新手引导</button>
+      <button id="creditBadge" class="btn btn-ghost hidden" title="查看积分消费明细">💰 0 积分</button>
+      <button id="btnOpenTokens" class="btn btn-ghost hidden">🔑 外部令牌</button>
+      <button id="btnOpenAdmin" class="btn btn-ghost hidden">🛡 管理后台</button>
+      <button id="btnOpenTemplates" class="btn btn-ghost">📐 排版模板</button>
+      <button id="btnOpenSettings" class="btn btn-ghost">⚙ 模型与数据源</button>
+      <button id="btnThemeToggle" class="btn btn-ghost btn-icon" type="button" title="切换暗黑 / 暖白主题" aria-label="切换主题">☀</button>
+      <button id="btnLogout" class="btn btn-ghost hidden">退出</button>
+    </div>
+  </header>
+
+  <!-- Web Auth & Product Showcase Landing View -->
+  <section id="authView" class="landing-page hidden">
+    <!-- Section 1: 55/45 Split Hero + Embedded Auth Card -->
+    <div class="landing-hero">
+      <div class="hero-narrative">
+        <nav class="landing-nav" aria-label="介绍页导航">
+          <a href="#sec-compare">实时质检对比</a>
+          <a href="#sec-pipeline">五阶段流水线</a>
+          <a href="#sec-bento">核心能力</a>
+          <a href="#sec-modes">使用模式</a>
+        </nav>
+
+        <div class="hero-eyebrow"><span class="spark"></span>文枢 v2.4 · 多智能体学术写作中枢</div>
+
+        <h1 class="hero-title">
+          <span class="mask-line"><span class="mask-inner">让多智能体协同</span></span>
+          <span class="mask-line"><span class="mask-inner">写出一篇<em class="serif-italic">经得起核查</em>的论文</span></span>
+        </h1>
+
+        <p class="hero-sub">
+          把「选题规划 → 真实文献 → 分片并发写作 → 一致性审稿 → 高校级 Word 排版」收束为一条可审计、可断点续传的开源科研流水线。告别编造文献、黑箱长文与反复调格式。
+        </p>
+
+        <div class="hero-ctas">
+          <button type="button" class="btn btn-primary hero-cta-btn" data-focus-auth="1">立即开始写作 →</button>
+          <a href="#sec-compare" class="btn btn-ghost">查看实时质检对比 ↓</a>
+        </div>
+
+        <!-- 科研指令动态演示框 -->
+        <div class="prompt-stage beam-card" aria-label="科研指令示例">
+          <div class="prompt-stage-head">
+            <span class="pill">Mode A · 实时规划示例</span>
+            <span class="muted" style="font-family:var(--font-mono);font-size:11px">deepseek-reasoner → chat</span>
+          </div>
+          <div class="prompt-stage-body">
+            <span class="prompt-caret-prefix">❯</span>
+            <span id="heroTypingText">大语言模型驱动的文献综述质量评估与引用忠实度研究</span><span class="typing-cursor" aria-hidden="true"></span>
+          </div>
+          <div class="prompt-stage-foot">
+            <span>✓ OpenAlex / Crossref 真实检索</span>
+            <span>✓ 动态术语表零硬编码</span>
+            <span>✓ GB/T 7714 自动重排</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右栏：毛玻璃登录注册卡 -->
+      <div id="authCard" class="auth-card beam-card">
+        <div class="auth-brand">
+          <div class="logo">枢</div>
+          <div>
+            <div style="font-size:19px;font-weight:750;letter-spacing:-0.02em;line-height:1.15">文枢</div>
+            <div class="muted" style="font-size:12.5px">多智能体协同科研写作工作台</div>
+          </div>
+        </div>
+
+        <div id="authLocalNotice" class="auth-local-notice hidden">
+          <div>
+            <strong>当前已可直接使用工作台</strong>
+            <div class="muted" style="font-size:12px">您正在预览对外 Web 端登录介绍页</div>
+          </div>
+          <button id="btnEnterWorkspace" class="btn btn-primary btn-sm" type="button">进入工作台 →</button>
+        </div>
+
+        <div class="auth-tabs">
+          <button id="authTabLogin" class="auth-tab active" type="button">登录</button>
+          <button id="authTabRegister" class="auth-tab" type="button">注册新账号</button>
+        </div>
+        <div id="authError" class="auth-error hidden"></div>
+
+        <div id="authLoginForm" class="auth-form">
+          <div class="field"><label>邮箱</label><input id="loginEmail" type="email" placeholder="you@example.com" autocomplete="email" /></div>
+          <div class="field"><label>密码</label><input id="loginPassword" type="password" placeholder="请输入密码" autocomplete="current-password" /></div>
+          <button id="btnDoLogin" class="btn btn-primary btn-block" type="button">登录工作台</button>
+        </div>
+
+        <div id="authRegisterForm" class="auth-form hidden">
+          <div class="field"><label>昵称（可选）</label><input id="regUsername" type="text" placeholder="如：张同学" /></div>
+          <div class="field"><label>邮箱 *</label><input id="regEmail" type="email" placeholder="you@example.com" autocomplete="email" /></div>
+          <div id="regCodeRow" class="field">
+            <label>邮箱验证码 *</label>
+            <div style="display:flex;gap:8px">
+              <input id="regCode" type="text" maxlength="6" placeholder="6 位数字验证码" style="flex:1" />
+              <button id="btnSendCode" class="btn btn-ghost" type="button" style="white-space:nowrap">发送验证码</button>
+            </div>
+          </div>
+          <div class="field"><label>密码（至少 8 位）*</label><input id="regPassword" type="password" placeholder="请设置 8 位以上密码" autocomplete="new-password" /></div>
+          <button id="btnDoRegister" class="btn btn-primary btn-block" type="button">注册并进入工作台</button>
+        </div>
+        <p class="muted" style="font-size:12px;text-align:center;margin:14px 0 0">支持使用平台体验额度，也支持随时加密接入自有 API Key (BYOK)。</p>
+      </div>
+    </div>
+
+    <!-- Section 2: Infinite Ecosystem Marquee & Animated Stats -->
+    <div class="landing-trust" data-reveal>
+      <div class="marquee-wrap" aria-label="生态与规范支持">
+        <div class="marquee-track">
+          <span>OpenAlex</span>
+          <span>Crossref</span>
+          <span>Semantic Scholar</span>
+          <span>GB/T 7714-2015</span>
+          <span>DeepSeek</span>
+          <span>OpenAI Compatible</span>
+          <span>外部 Agent 协议 (Mode B)</span>
+          <span>高校三线表 &amp; 分节页码</span>
+          <span>OpenAlex</span>
+          <span>Crossref</span>
+          <span>Semantic Scholar</span>
+          <span>GB/T 7714-2015</span>
+          <span>DeepSeek</span>
+          <span>OpenAI Compatible</span>
+          <span>外部 Agent 协议 (Mode B)</span>
+          <span>高校三线表 &amp; 分节页码</span>
+        </div>
+      </div>
+
+      <div class="trust-stats">
+        <div class="trust-stat">
+          <div class="trust-num"><span data-count="5">5</span><small> 阶段</small></div>
+          <div class="muted">独立上下文多智能体协作状态机</div>
+        </div>
+        <div class="trust-stat">
+          <div class="trust-num"><span data-count="100">100</span><small>%</small></div>
+          <div class="muted">真实文献检索链路，严禁编造 DOI</div>
+        </div>
+        <div class="trust-stat">
+          <div class="trust-num"><span data-count="0">0</span><small> 条</small></div>
+          <div class="muted">硬编码学科词库，全学科动态约束</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第三节：实时质检对比交互舞台 -->
+    <section id="sec-compare" class="landing-section" data-reveal>
+      <div class="section-head-split">
+        <div>
+          <div class="sec-eyebrow">REALTIME QUALITY ENGINE</div>
+          <h2 class="sec-title">从「黑箱草稿」到<em class="serif-italic">可审计成稿</em></h2>
+        </div>
+        <div class="section-head-right">
+          <p class="muted">拖动下方发光扫描线，实时对比传统一次性 AI 写作与文枢五阶段质检返修后的差异。</p>
+          <span class="pill pill-ok">自动修复 3 项 · 术语统一 + 引用重排</span>
+        </div>
+      </div>
+
+      <div id="scannerStage" class="scanner-stage" style="--scan-pos:50%">
+        <!-- Base Layer (Right side revealed): Clean 文枢 Output -->
+        <div class="scanner-pane scanner-clean">
+          <div class="scanner-pane-tag ok">✓ 文枢 质检成稿</div>
+          <h4>2.1 生成式文献综述的质量瓶颈</h4>
+          <p>近年来，大语言模型驱动的学术综述自动化工具快速发展，但其<mark class="diff-add">引用忠实度</mark>问题日益突出<mark class="diff-add">[1]</mark>。研究表明，缺乏外部检索约束的生成式模型易产生虚构引文与跨章口径冲突<mark class="diff-add">[2]</mark>。</p>
+          <p>依托 OpenAlex 与 Crossref 真实题录并结合动态术语表检查，系统在分片写作完成后自动清理越界角标并按正文首次出现顺序重排文献表<mark class="diff-add">[1-2]</mark>。</p>
+          <div class="scanner-meta-row">
+            <span class="pill pill-ok">越界引用 0</span>
+            <span class="pill pill-ok">术语混写 0</span>
+            <span class="pill pill-ok">GB/T 7714 顺排</span>
+          </div>
+        </div>
+
+        <!-- Overlay Layer (Left side clipped by --scan-pos): Raw Draft -->
+        <div class="scanner-pane scanner-raw">
+          <div class="scanner-pane-tag err">⚠ 传统一次性 AI 草稿</div>
+          <h4>2.1 生成式文献综述的质量瓶颈</h4>
+          <p>随着时代不断发展，大语言模型写作工具越来越普及，值得注意的是其<mark class="diff-del">引文忠实性</mark>问题非常严重<mark class="diff-del">[99]</mark>。综上所述，这具有十分重要的理论与现实意义<mark class="diff-del">[2]</mark>。</p>
+          <p>很多学者都指出了这个问题，但是目前还没有很好的解决方法<mark class="diff-del">[1]</mark>。因此我们需要不断加强研究，提升整体的论文质量和水平。</p>
+          <div class="scanner-meta-row">
+            <span class="pill pill-err">越界引用 [99]</span>
+            <span class="pill pill-warn">术语混写</span>
+            <span class="pill pill-warn">套话密集</span>
+          </div>
+        </div>
+
+        <div class="scanner-beam" aria-hidden="true"></div>
+        <input id="scannerRange" class="scanner-range" type="range" min="8" max="92" value="50" aria-label="拖动对比质检前后文本" />
+      </div>
+    </section>
+
+    <!-- Section 4: 5-Stage Agent Relay Pipeline -->
+    <section id="sec-pipeline" class="landing-section" data-reveal>
+      <div class="sec-center-head">
+        <div class="sec-eyebrow">AGENT RELAY PIPELINE</div>
+        <h2 class="sec-title">五阶段分工，每片<em class="serif-italic">独立上下文</em></h2>
+        <p class="muted">告别单对话长上下文污染；规划与审稿可路由强推理模型，写作分片高并发执行。</p>
+      </div>
+
+      <div class="relay-grid">
+        <div class="relay-card card">
+          <div class="relay-idx">01</div>
+          <h3>选题与大纲规划</h3>
+          <p class="muted">提炼研究缺口、创新点、动态术语表 glossary 与全文约束 invariants。</p>
+        </div>
+        <div class="relay-card card">
+          <div class="relay-idx">02</div>
+          <h3>真实文献检索</h3>
+          <p class="muted">并发检索 OpenAlex / Crossref / Semantic Scholar，支持知网与 GB/T 7714 粘贴导入。</p>
+        </div>
+        <div class="relay-card card">
+          <div class="relay-idx">03</div>
+          <h3>并发分片写作</h3>
+          <p class="muted">每片独立提示词与推荐文献编号，支持 SSE 断点续看与任务取消。</p>
+        </div>
+        <div class="relay-card card">
+          <div class="relay-idx">04</div>
+          <h3>审稿与机器质检</h3>
+          <p class="muted">检测跨节重复、术语混写、越界角标、数学区间豁免与 AI 套话节奏。</p>
+        </div>
+        <div class="relay-card card">
+          <div class="relay-idx">05</div>
+          <h3>统合返修与导出</h3>
+          <p class="muted">按意见定点返修，引用重排压缩，导出高校级 Word（含三线表、分节页码）与 Markdown。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Asymmetric Bento Capability Matrix -->
+    <section id="sec-bento" class="landing-section" data-reveal>
+      <div class="sec-center-head">
+        <div class="sec-eyebrow">BUILT FOR PRODUCTION</div>
+        <h2 class="sec-title">为真实学术与<em class="serif-italic">公网运营</em>而设计</h2>
+      </div>
+
+      <div class="bento-grid">
+        <div class="bento-card bento-wide card">
+          <div class="bento-visual">
+            <span class="mini-chip">Mode A · 内置异步并发</span>
+            <span class="mini-arrow">⇄</span>
+            <span class="mini-chip accent">Mode B · PAT 外部 Agent</span>
+          </div>
+          <h3>双模式无缝混用</h3>
+          <p class="muted">既可在 Web 界面一键运行内置多智能体，也可通过 <code>pf_live_*</code> 个人令牌让外部 Agent 工具或脚本直接调用五阶段协议并回填到同一状态机。</p>
+        </div>
+
+        <div class="bento-card card">
+          <div class="bento-visual">
+            <span class="mini-chip ok">Fernet 加密</span>
+            <span class="mini-chip">SSRF 拦截</span>
+          </div>
+          <h3>BYOK 密钥安全隔离</h3>
+          <p class="muted">用户自有 API Key 全程密文入库，公网强制 HTTPS 并阻断内网/元数据 IP 段探测，租户数据严格 404 隔离。</p>
+        </div>
+
+        <div class="bento-card card">
+          <div class="bento-visual">
+            <span class="mini-chip">封面</span>
+            <span class="mini-chip">罗马页码</span>
+            <span class="mini-chip ok">三线表</span>
+          </div>
+          <h3>高校论文级 Word 排版</h3>
+          <p class="muted">中英混排自动分字体、打开自动更新目录域、隐藏 TC 域、单倍行距防裁切图片、公式居中编号右对齐。</p>
+        </div>
+
+        <div class="bento-card card">
+          <div class="bento-visual">
+            <span class="mini-chip">Redis</span>
+            <span class="mini-chip accent">ARQ Worker</span>
+          </div>
+          <h3>持久化队列与断线续看</h3>
+          <p class="muted">任务与事件全量落库 PostgreSQL / SQLite，刷新页面或网络闪断后自动凭 <code>after=seq</code> 续接实时 SSE 日志。</p>
+        </div>
+
+        <div class="bento-card bento-wide card">
+          <div class="bento-visual">
+            <span class="mini-chip">SMTP 验证码</span>
+            <span class="mini-chip">动态赠送额度</span>
+            <span class="mini-chip ok">原子积分账本</span>
+          </div>
+          <h3>开箱即用的运营管理后台</h3>
+          <p class="muted">支持预设管理员环境变量自动初始化；后台实时调节新用户初始赠送额度、最低启动额度、开放注册与邮箱验证开关，无需重启容器。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 第六节：协作模式对比 -->
+    <section id="sec-modes" class="landing-section" data-reveal>
+      <div class="sec-center-head">
+        <div class="sec-eyebrow">FLEXIBLE ACCESS</div>
+        <h2 class="sec-title">选择适合你的<em class="serif-italic">协作方式</em></h2>
+      </div>
+
+      <div class="modes-grid">
+        <div class="mode-card card">
+          <div class="mode-head"><h3>Web 体验额度</h3><span class="pill pill-muted">开箱即用</span></div>
+          <p class="muted">注册即获平台初始赠送积分，直接调用默认模型，无需自备 API Key。</p>
+          <ul>
+            <li>SMTP 邮箱验证码安全注册</li>
+            <li>按实际 Token 透明原子扣费</li>
+            <li>积分余额与消费流水可随时核查</li>
+          </ul>
+          <button type="button" class="btn btn-ghost btn-block" data-focus-auth="register">立即注册体验</button>
+        </div>
+
+        <div class="mode-card card beam-card featured">
+          <div class="mode-head"><h3>Web 自有密钥 (BYOK)</h3><span class="pill pill-ok">推荐</span></div>
+          <p class="muted">接入你自己的 DeepSeek / 通义 / OpenAI 兼容接口，不消耗任何平台积分。</p>
+          <ul>
+            <li>API Key 经 Fernet 强加密存储</li>
+            <li>支持分阶段路由（推理/写作分离）</li>
+            <li>免费畅享云端同步、排版与外部令牌</li>
+          </ul>
+          <button type="button" class="btn btn-primary btn-block" data-focus-auth="1">登录并配置 BYOK →</button>
+        </div>
+
+        <div class="mode-card card">
+          <div class="mode-head"><h3>Local 本地私有部署</h3><span class="pill pill-muted">MIT 开源</span></div>
+          <p class="muted">单机 SQLite WAL 零依赖运行，支持直连本机 Ollama / vLLM，数据不出本机。</p>
+          <ul>
+            <li>Windows 一键启停，免登录直接写作</li>
+            <li>支持 Docker Compose 一键公网化</li>
+            <li>全部源码透明可控，无锁定风险</li>
+          </ul>
+          <button type="button" class="btn btn-ghost btn-block" data-focus-auth="1">了解双模式架构</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 7: Horizon Arc Ending CTA + Minimal Footer -->
+    <section class="landing-cta" data-reveal>
+      <div class="horizon-arc" aria-hidden="true"></div>
+      <div class="cta-inner">
+        <div class="sec-eyebrow">START WRITING SMARTER</div>
+        <h2 class="sec-title">让每一段论证，都有<em class="serif-italic">真实出处</em></h2>
+        <p class="muted">登录工作台，几分钟内完成你的下一份选题规划、文献梳理与规范排版初稿。</p>
+        <div class="hero-ctas" style="justify-content:center">
+          <button type="button" class="btn btn-primary hero-cta-btn" data-focus-auth="1">回到顶部登录 / 注册 ↑</button>
+        </div>
+      </div>
+      <footer class="landing-footer">
+        <span>文枢 v2.4 · MIT License</span>
+        <span class="muted">OpenAlex · Crossref · Semantic Scholar · GB/T 7714-2015</span>
+      </footer>
+    </section>
+  </section>
+
+  <div id="appLayout" class="layout">
+    <aside class="sidebar">
+      <button id="btnNewProject" class="btn btn-primary btn-block">+ 新建论文项目</button>
+      <div class="side-title">项目列表</div>
+      <div id="projectList" class="project-list">
+        <div class="empty-hint">暂无项目，点击上方新建</div>
+      </div>
+      <div id="projectSummary" class="summary-card hidden"></div>
+    </aside>
+
+    <main class="main">
+      <!-- Empty welcome state -->
+      <section id="welcomeView" class="welcome">
+        <div class="welcome-card">
+          <div class="hero-eyebrow"><span class="spark"></span>多智能体学术写作中枢</div>
+          <h1>文枢</h1>
+          <p class="muted">全学科通用、支持<strong>内置异步多智能体 (Mode A)</strong> 与 <strong>外部 Agent 标准协议 (Mode B)</strong> 双模式无缝协作的学术写作流水线。</p>
+          <div class="welcome-steps" aria-label="新手三步极速起步">
+            <div class="wstep"><span class="wstep-num">1</span><span>新建项目选模板</span></div>
+            <span class="wstep-arrow" aria-hidden="true">→</span>
+            <div class="wstep"><span class="wstep-num">2</span><span>备齐真实文献</span></div>
+            <span class="wstep-arrow" aria-hidden="true">→</span>
+            <div class="wstep"><span class="wstep-num">3</span><span>一键生成并质检导出</span></div>
+          </div>
+          <div class="feature-grid">
+            <div class="feat"><b>🧭 动态规划</b><span>支持通用与贵州师大等官方模板，生成大纲、术语表与约束</span></div>
+            <div class="feat"><b>📚 真实文献</b><span>OpenAlex / Crossref / 知网批量粘贴，拒绝编造参考文献</span></div>
+            <div class="feat"><b>✍️ 并发写作</b><span>分片独立上下文，支持单节重写与标准学术三线表</span></div>
+            <div class="feat"><b>🔍 质检返修</b><span>术语统一、越界清理、引用重排，一键导出规范 Word/MD</span></div>
+          </div>
+          <div style="margin-top:20px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+            <button id="btnWelcomeCreate" class="btn btn-primary">+ 创建第一个项目</button>
+            <button id="btnWelcomeDemo" class="btn btn-ghost" type="button">✨ 体验示例项目（零消耗）</button>
+            <button id="btnWelcomeGuide" class="btn btn-ghost" type="button">📖 新手引导</button>
+            <button id="btnWelcomeSettings" class="btn btn-ghost">⚙ 配置大模型 API</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active workspace -->
+      <section id="workspaceView" class="hidden">
+        <!-- Dynamic Next-Step Guide Strip -->
+        <div id="guideStrip" class="guide-strip hidden" role="region" aria-label="下一步新手引导">
+          <div class="guide-main">
+            <span id="guideStepBadge" class="guide-badge">步骤 1/5</span>
+            <div class="guide-copy">
+              <strong id="guideTitle"></strong>
+              <span id="guideDesc" class="muted"></span>
+            </div>
+          </div>
+          <div class="guide-actions">
+            <button id="btnGuideAction" class="btn btn-primary btn-xs" type="button">前往</button>
+            <button id="btnGuideOpenModal" class="btn btn-ghost btn-xs" type="button">📖 指南</button>
+            <button id="btnDismissGuide" class="btn btn-ghost btn-xs" type="button" title="收起引导条">✕</button>
+          </div>
+        </div>
+
+        <!-- Pipeline Header -->
+        <div class="pipeline-bar">
+          <div id="pipelineStages" class="stages-row"></div>
+          <div class="pipeline-actions">
+            <button id="btnRunAll" class="btn btn-primary">▶ 一键运行全流程 (Mode A)</button>
+            <button id="btnCancelJob" class="btn btn-danger hidden">⏹ 取消任务</button>
+          </div>
+        </div>
+
+        <!-- Live SSE Agent Console -->
+        <div id="consoleWrap" class="console-wrap hidden">
+          <div class="console-head" id="consoleToggle">
+            <div>
+              <span id="consoleDot" class="dot"></span>
+              <strong>智能体运行控制台</strong>
+              <span id="consoleStatus" class="muted" style="margin-left:8px"></span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button id="btnClearConsole" class="btn btn-xs btn-ghost">清空</button>
+              <span id="consoleArrow" class="muted">▾</span>
+            </div>
+          </div>
+          <div id="consoleBody" class="console-body"></div>
+        </div>
+
+        <!-- Tabs -->
+        <nav class="tabs" id="mainTabs">
+          <button class="tab active" data-tab="plan">1. 课题与规划</button>
+          <button class="tab" data-tab="literature">2. 真实文献</button>
+          <button class="tab" data-tab="write">3. 章节写作</button>
+          <button class="tab" data-tab="review">4. 审稿与质检</button>
+          <button class="tab" data-tab="export">5. 统合与导出</button>
+        </nav>
+
+        <!-- Tab 1: Plan -->
+        <div class="tab-panel active" id="tab-plan">
+          <div class="card">
+            <div class="card-head">
+              <h3>课题基本信息</h3>
+              <button id="btnSaveProject" class="btn btn-primary btn-sm">💾 保存课题信息</button>
+            </div>
+            <div class="form-grid">
+              <div class="field span-2">
+                <label>论文标题</label>
+                <input id="pTitle" type="text" placeholder="输入论文题目" />
+              </div>
+              <div class="field">
+                <label>文种</label>
+                <select id="pDocType"></select>
+              </div>
+              <div class="field">
+                <label>学历层次</label>
+                <select id="pDegree"></select>
+              </div>
+              <div class="field">
+                <label>目标字数</label>
+                <input id="pWords" type="number" min="800" max="100000" step="500" />
+              </div>
+              <div class="field">
+                <label>排版模板</label>
+                <select id="pTemplate"></select>
+              </div>
+            </div>
+            <div id="pDocFields" class="form-grid" style="margin-top:10px"></div>
+            <div class="field" style="margin-top:10px">
+              <label>研究素材 / 思路 / 提纲要点（发送至大模型前会自动掩码手机号、身份证号、学号、邮箱）</label>
+              <textarea id="pMaterial" rows="5" placeholder="粘贴开题要点、研究思路、已有数据说明或参考大纲…"></textarea>
+            </div>
+            <div class="upload-row">
+              <label class="btn btn-ghost btn-sm upload-btn">
+                📎 上传素材文件（.docx / .pdf / .txt / .md）
+                <input id="pFileInput" type="file" accept=".docx,.pdf,.txt,.md" hidden />
+              </label>
+              <div id="uploadBadges" class="badges-row"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>规划产物与大纲</h3>
+              <div class="btn-group">
+                <button id="btnRunPlan" class="btn btn-primary btn-sm">🧭 运行规划智能体 (Mode A)</button>
+                <button id="btnModeBPlan" class="btn btn-ghost btn-sm">📋 外部 Agent 协议 (Mode B)</button>
+                <button id="btnDefaultOutline" class="btn btn-ghost btn-sm">📄 生成默认大纲骨架</button>
+              </div>
+            </div>
+            <div id="planDisplay" class="plan-box"></div>
+            <div class="outline-toolbar">
+              <strong style="font-size:13px">章节大纲编辑器</strong>
+              <div class="btn-group">
+                <button id="btnAddOutlineRow" class="btn btn-ghost btn-xs">+ 添加章节</button>
+                <button id="btnSaveOutline" class="btn btn-primary btn-xs">💾 保存大纲</button>
+              </div>
+            </div>
+            <div id="outlineEditor" class="outline-editor"></div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Literature -->
+        <div class="tab-panel" id="tab-literature">
+          <div class="card">
+            <div class="card-head">
+              <h3>文献检索与导入</h3>
+              <div class="btn-group">
+                <button id="btnRunLit" class="btn btn-primary btn-sm">📚 智能体自动检索 (Mode A)</button>
+                <button id="btnModeBLit" class="btn btn-ghost btn-sm">📋 外部检索协议 (Mode B)</button>
+                <button id="btnOpenPaste" class="btn btn-ghost btn-sm">📥 知网 / 规范题录导入</button>
+                <button id="btnToggleManualRef" class="btn btn-ghost btn-sm">+ 手动添加文献</button>
+              </div>
+            </div>
+
+            <div id="manualRefForm" class="sub-card hidden">
+              <div class="form-grid">
+                <div class="field span-2"><label>题名 *</label><input id="mrTitle" type="text" /></div>
+                <div class="field"><label>作者</label><input id="mrAuthors" type="text" placeholder="张三, 李四" /></div>
+                <div class="field"><label>期刊 / 出版来源</label><input id="mrSource" type="text" /></div>
+                <div class="field"><label>年份</label><input id="mrYear" type="text" placeholder="2025" /></div>
+                <div class="field"><label>类型</label>
+                  <select id="mrKind">
+                    <option value="学术期刊">学术期刊 [J]</option>
+                    <option value="网络首发">网络首发 [J/OL]</option>
+                    <option value="学位论文">学位论文 [D]</option>
+                    <option value="会议论文">会议论文 [C]</option>
+                    <option value="专著">专著 [M]</option>
+                    <option value="标准">标准 [S]</option>
+                    <option value="报告">报告 [R]</option>
+                    <option value="报纸">报纸 [N]</option>
+                    <option value="专利">专利 [P]</option>
+                    <option value="电子文献">电子文献 [EB/OL]</option>
+                  </select>
+                </div>
+                <div class="field"><label>卷</label><input id="mrVolume" type="text" /></div>
+                <div class="field"><label>期</label><input id="mrIssue" type="text" /></div>
+                <div class="field"><label>页码</label><input id="mrPages" type="text" placeholder="12-20" /></div>
+                <div class="field"><label>DOI</label><input id="mrDoi" type="text" placeholder="10.xxxx/..." /></div>
+              </div>
+              <div style="margin-top:8px;display:flex;gap:8px;justify-content:flex-end">
+                <button id="btnCancelManualRef" class="btn btn-ghost btn-xs">取消</button>
+                <button id="btnSaveManualRef" class="btn btn-primary btn-xs">保存入库</button>
+              </div>
+            </div>
+
+            <div class="search-bar">
+              <input id="sQuery" type="text" placeholder="输入中英文检索词（OpenAlex / Crossref / Semantic Scholar）" />
+              <select id="sLang">
+                <option value="">语言不限</option>
+                <option value="zh">中文</option>
+                <option value="en">英文</option>
+              </select>
+              <select id="sKind">
+                <option value="">类型不限</option>
+                <option value="journal">期刊论文</option>
+                <option value="thesis">学位论文</option>
+              </select>
+              <input id="sYearFrom" type="number" placeholder="起始年" style="width:92px" />
+              <input id="sYearTo" type="number" placeholder="结束年" style="width:92px" />
+              <button id="btnSearchLit" class="btn btn-primary btn-sm">检索</button>
+            </div>
+            <div class="cnki-bridge-bar" role="region" aria-label="中文学术数据库直达">
+              <div class="cnki-bridge-links">
+                <span class="cnki-bridge-lbl">中文库合规直达</span>
+                <button type="button" class="btn btn-xs btn-ghost" data-cnki-jump="cnki">🔵 去知网检索 (CNKI)</button>
+                <button type="button" class="btn btn-xs btn-ghost" data-cnki-jump="wanfang">万方数据</button>
+                <button type="button" class="btn btn-xs btn-ghost" data-cnki-jump="cqvip">维普网</button>
+                <button type="button" class="btn btn-xs btn-ghost" data-cnki-jump="baidu">百度学术</button>
+              </div>
+              <button id="btnCnkiImportShortcut" type="button" class="btn btn-xs btn-primary">📥 导入知网题录（粘贴 / 上传）</button>
+            </div>
+            <div id="searchResults" class="search-results"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>项目文献库 <span id="refCountBadge" class="pill">0 篇已选</span></h3>
+              <div class="btn-group" style="align-items:center">
+                <span class="muted" style="font-size:12px">勾选文献按 [1..n] 编号供写作引用</span>
+                <button id="btnCopyGbt" type="button" class="btn btn-ghost btn-xs">📋 复制 GB/T 7714 清单</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:52px">选中</th>
+                    <th style="width:52px">编号</th>
+                    <th>题录信息</th>
+                    <th style="width:88px">年份</th>
+                    <th style="width:86px">来源</th>
+                    <th style="width:64px">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="refTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Write -->
+        <div class="tab-panel" id="tab-write">
+          <div class="card">
+            <div class="card-head">
+              <h3>并发分片写作</h3>
+              <div class="btn-group">
+                <label class="inline-lbl">每片节数
+                  <select id="wGroupSize">
+                    <option value="1">1</option>
+                    <option value="2" selected>2</option>
+                    <option value="3">3</option>
+                  </select>
+                </label>
+                <button id="btnWriteEmpty" class="btn btn-primary btn-sm">✍️ 并发写作空白章节 (Mode A)</button>
+                <button id="btnWriteAll" class="btn btn-ghost btn-sm">✍️ 全文并发重写 (Mode A)</button>
+                <button id="btnModeBWrite" class="btn btn-ghost btn-sm">📋 分片任务包 / 回填 (Mode B)</button>
+              </div>
+            </div>
+            <div class="write-split">
+              <div id="sectionNav" class="section-nav"></div>
+              <div class="section-editor">
+                <div id="sectionEditorEmpty" class="empty-hint">请先在「1. 课题与规划」生成大纲，或在左侧选择章节</div>
+                <div id="sectionEditorForm" class="hidden">
+                  <div class="form-grid">
+                    <div class="field span-2"><label>章节标题</label><input id="seHeading" type="text" /></div>
+                    <div class="field"><label>目标字数</label><input id="seTargetWords" type="number" min="100" max="10000" /></div>
+                    <div class="field"><label>当前字数</label><div id="seCharCount" class="stat-pill">0 字</div></div>
+                  </div>
+                  <div class="field" style="margin-top:8px">
+                    <label>写作意图</label>
+                    <input id="seIntent" type="text" placeholder="本节要论证或交代的核心内容" />
+                  </div>
+                  <div class="field" style="margin-top:8px">
+                    <label>正文内容（支持标准 Markdown 表格，导出 Word 时自动转为学术三线表）</label>
+                    <textarea id="seContent" rows="16" placeholder="在此编辑或等待智能体生成正文…"></textarea>
+                  </div>
+                  <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end">
+                    <button id="btnRewriteSection" class="btn btn-ghost btn-sm">🔄 AI 重写本节</button>
+                    <button id="btnSaveSection" class="btn btn-primary btn-sm">💾 保存本节</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>中英文摘要与关键词</h3>
+              <button id="btnSaveAbstract" class="btn btn-primary btn-sm">💾 保存摘要</button>
+            </div>
+            <div class="form-grid">
+              <div class="field span-2">
+                <label>中文摘要</label>
+                <textarea id="absZh" rows="4" placeholder="中文摘要（目的、方法、发现、结论）"></textarea>
+              </div>
+              <div class="field span-2">
+                <label>中文关键词</label>
+                <input id="kwZh" type="text" placeholder="关键词1；关键词2；关键词3" />
+              </div>
+              <div class="field span-2">
+                <label>English Abstract</label>
+                <textarea id="absEn" rows="4" placeholder="English abstract"></textarea>
+              </div>
+              <div class="field span-2">
+                <label>English Keywords</label>
+                <input id="kwEn" type="text" placeholder="keyword1; keyword2; keyword3" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Review -->
+        <div class="tab-panel" id="tab-review">
+          <div class="card">
+            <div class="card-head">
+              <h3>审稿与一致性体检</h3>
+              <div class="btn-group">
+                <button id="btnRefreshQuality" class="btn btn-ghost btn-sm">🔄 刷新机器质检</button>
+                <button id="btnRunReview" class="btn btn-primary btn-sm">🔍 运行审稿智能体 (Mode A)</button>
+                <button id="btnModeBReview" class="btn btn-ghost btn-sm">📋 外部审稿协议 (Mode B)</button>
+                <button id="btnFixTerms" class="btn btn-ghost btn-sm">🔧 按术语表自动统一</button>
+                <button id="btnRenumber" class="btn btn-ghost btn-sm">🔢 清理越界并重排引用顺序</button>
+              </div>
+            </div>
+            <div id="qualityMetrics" class="metrics-grid"></div>
+            <div id="reviewSummary" class="review-box hidden"></div>
+            <div id="issuesList" class="issues-list"></div>
+          </div>
+        </div>
+
+        <!-- Tab 5: Export -->
+        <div class="tab-panel" id="tab-export">
+          <div class="card">
+            <div class="card-head">
+              <h3>统合编辑与规范导出</h3>
+              <div class="btn-group">
+                <button id="btnRunEdit" class="btn btn-primary btn-sm">🧩 运行统合编辑：返修 + 统一 + 重排 + 摘要 (Mode A)</button>
+                <button id="btnModeBEdit" class="btn btn-ghost btn-sm">📋 外部统合协议 (Mode B)</button>
+              </div>
+            </div>
+            <div class="export-row">
+              <div class="field" style="min-width:220px">
+                <label>Word 排版模板</label>
+                <select id="expTemplate"></select>
+              </div>
+              <button id="btnExportDocx" class="btn btn-primary">📄 导出并下载 Word (.docx)</button>
+              <button id="btnExportMd" class="btn btn-ghost">📝 导出并下载 Markdown (.md)</button>
+            </div>
+            <div id="exportResult" class="muted" style="margin-top:10px;font-size:13px"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Token 用量统计</h3></div>
+            <div id="usageTableWrap" class="table-wrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>协作活动日志</h3>
+              <button id="btnRefreshLogs" class="btn btn-ghost btn-xs">刷新</button>
+            </div>
+            <div id="activityLog" class="activity-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Create Project Modal -->
+  <div id="modalCreate" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>新建论文项目</h3>
+        <button class="modal-close" data-close="modalCreate">✕</button>
+      </div>
+      <div class="form-grid">
+        <div class="field span-2"><label>论文标题 *</label><input id="newTitle" type="text" placeholder="请输入研究题目（至少 2 个字）" /></div>
+        <div class="field"><label>文种</label><select id="newDocType"></select></div>
+        <div class="field"><label>学历层次</label><select id="newDegree"></select></div>
+        <div class="field"><label>目标字数</label><input id="newWords" type="number" value="10000" min="800" max="100000" step="500" /></div>
+        <div class="field"><label>排版模板</label><select id="newTemplate"></select></div>
+        <div class="field span-2"><label>研究素材 / 思路（可选）</label><textarea id="newMaterial" rows="4" placeholder="简要描述研究背景、方法、对象或提纲要点"></textarea></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalCreate">取消</button>
+        <button id="btnConfirmCreate" class="btn btn-primary">创建项目</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="modalSettings" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3 id="settingsModalTitle">模型与数据源设置</h3>
+        <button class="modal-close" data-close="modalSettings">✕</button>
+      </div>
+      <div id="webByokBanner" class="sub-card hidden" style="margin-bottom:12px">
+        <label class="checkbox-lbl" style="font-weight:600">
+          <input id="cfgUseByok" type="checkbox" /> 启用我的自有 API Key (BYOK) — 开启后不消耗平台积分
+        </label>
+        <div id="webPlatformHint" class="muted" style="font-size:12px;margin-top:4px"></div>
+      </div>
+      <div class="form-grid">
+        <div class="field span-2">
+          <label>LLM Base URL（OpenAI 兼容接口；公网模式需 https://）</label>
+          <input id="cfgBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" />
+        </div>
+        <div class="field">
+          <label>API Key（留空表示保留已存密钥）</label>
+          <input id="cfgApiKey" type="password" placeholder="sk-..." />
+        </div>
+        <div class="field">
+          <label>默认主模型</label>
+          <input id="cfgModel" type="text" placeholder="deepseek-chat" />
+        </div>
+        <div id="localOnlyTimeout" class="field">
+          <label>请求超时 (秒)</label>
+          <input id="cfgTimeout" type="number" min="10" max="600" />
+        </div>
+        <div id="localOnlyConcurrency" class="field">
+          <label>并发写作数</label>
+          <input id="cfgConcurrency" type="number" min="1" max="10" />
+        </div>
+      </div>
+      <div style="margin:6px 0 10px">
+        <label class="checkbox-lbl"><input id="cfgClearKey" type="checkbox" /> 清除已保存的 API Key</label>
+      </div>
+      <div class="sub-card">
+        <div style="font-size:13px;font-weight:600;margin-bottom:8px">分阶段模型覆盖（可选，留空继承主模型）</div>
+        <div class="form-grid">
+          <div class="field"><label>规划 (plan)</label><input id="cfgMPlan" type="text" placeholder="如 deepseek-reasoner" /></div>
+          <div class="field"><label>文献 (literature)</label><input id="cfgMLit" type="text" /></div>
+          <div class="field"><label>写作 (write)</label><input id="cfgMWrite" type="text" /></div>
+          <div class="field"><label>审稿 (review)</label><input id="cfgMReview" type="text" placeholder="如 deepseek-reasoner" /></div>
+          <div class="field"><label>统合 (edit)</label><input id="cfgMEdit" type="text" /></div>
+        </div>
+      </div>
+      <div id="localSourcesCard" class="sub-card">
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <strong style="font-size:13px">真实文献数据源</strong>
+          <span class="muted" style="font-size:11.5px">用于检索真实论文并核验 DOI，防止 AI 编造参考文献；以下联系邮箱均免注册、零费用、不发广告。</span>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>OpenAlex 联系邮箱 <span class="muted" style="font-weight:400">（免注册，填常用邮箱即可进免费快速池，推荐）</span></label>
+            <input id="cfgOaMail" type="email" placeholder="you@example.com" />
+          </div>
+          <div class="field">
+            <label>Crossref 联系邮箱 <span class="muted" style="font-weight:400">（免注册，填同一邮箱加速查权威 DOI 与卷期页码，推荐）</span></label>
+            <input id="cfgCrMail" type="email" placeholder="you@example.com" />
+          </div>
+          <div class="field span-2">
+            <label>Semantic Scholar API Key <span class="muted" style="font-weight:400">（可选，写计算机/英文前沿论文再填；常规中文论文可留空不勾）</span></label>
+            <input id="cfgS2Key" type="password" placeholder="留空保留已存密钥" />
+          </div>
+        </div>
+        <div style="display:flex;gap:14px;margin-top:10px;flex-wrap:wrap">
+          <label class="checkbox-lbl"><input id="cfgSrcOa" type="checkbox" /> 启用 OpenAlex <span class="muted">（免费·中英文全，推荐）</span></label>
+          <label class="checkbox-lbl"><input id="cfgSrcCr" type="checkbox" /> 启用 Crossref <span class="muted">（免费·权威 DOI，推荐）</span></label>
+          <label class="checkbox-lbl"><input id="cfgSrcS2" type="checkbox" /> 启用 Semantic Scholar <span class="muted">（可选·计算机/英文，建议配 Key）</span></label>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-top:8px">💡 写中文论文如需知网最新期刊，可在「2. 真实文献」一键直达知网检索，并将导出的 RefWorks / NoteExpress / EndNote / RIS / BibTeX / GB/T 7714 题录粘贴或上传导入。</div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalSettings">取消</button>
+        <button id="btnSaveSettings" class="btn btn-primary">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Credits Ledger Modal -->
+  <div id="modalCredits" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3>积分余额与消费明细</h3>
+        <button class="modal-close" data-close="modalCredits">✕</button>
+      </div>
+      <div id="creditSummaryBox" class="sub-card" style="margin-bottom:10px"></div>
+      <div id="creditLedgerWrap" style="max-height:360px;overflow:auto"></div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalCredits">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PAT Tokens Modal (Mode B over Web) -->
+  <div id="modalTokens" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3>外部 Agent 令牌 (PAT · Mode B)</h3>
+        <button class="modal-close" data-close="modalTokens">✕</button>
+      </div>
+      <p class="muted" style="font-size:12px;margin:0 0 10px">用于外部 Agent 客户端或自动化脚本携带 <code>Authorization: Bearer pf_live_...</code> 调用您的 <code>/api/v1</code> 接口。明文令牌仅在创建时显示一次，请妥善保管。</p>
+      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+        <input id="patName" type="text" placeholder="令牌备注（如：本地笔记本客户端）" style="flex:1;min-width:180px" />
+        <button id="btnCreatePat" class="btn btn-primary btn-sm" type="button">+ 生成令牌</button>
+      </div>
+      <div id="patRevealBox" class="sub-card hidden" style="margin-bottom:10px"></div>
+      <div id="patListWrap"></div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalTokens">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Console Modal -->
+  <div id="modalAdmin" class="modal hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-head">
+        <h3>🛡 管理端后台</h3>
+        <button class="modal-close" data-close="modalAdmin">✕</button>
+      </div>
+      <div id="adminStatsGrid" class="admin-stats"></div>
+      <div class="sub-card" style="margin:12px 0">
+        <div style="font-size:13px;font-weight:600;margin-bottom:8px">运营参数动态调控（保存即生效，无需重启）</div>
+        <div class="form-grid">
+          <div class="field">
+            <label>新用户初始赠送额度（积分）</label>
+            <input id="admInitCredits" type="number" min="0" max="100000000" step="1000" />
+          </div>
+          <div class="field">
+            <label>平台模式最低启动额度（积分）</label>
+            <input id="admMinCredits" type="number" min="0" max="10000000" step="100" />
+          </div>
+        </div>
+        <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;align-items:center">
+          <label class="checkbox-lbl"><input id="admAllowSignup" type="checkbox" /> 开放新用户注册</label>
+          <label class="checkbox-lbl"><input id="admRequireEmail" type="checkbox" /> 注册强制邮箱验证码</label>
+          <span id="admSmtpBadge" class="pill pill-muted"></span>
+          <button id="btnSaveAdminSettings" class="btn btn-primary btn-sm" style="margin-left:auto">保存参数</button>
+        </div>
+      </div>
+      <div class="sub-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          <strong style="font-size:13px">用户列表与额度调整</strong>
+          <div style="display:flex;gap:6px">
+            <input id="admUserQuery" type="text" placeholder="按邮箱/用户名搜索" style="width:200px" />
+            <button id="btnSearchUsers" class="btn btn-ghost btn-xs" type="button">搜索</button>
+          </div>
+        </div>
+        <div id="adminUsersWrap" style="max-height:300px;overflow:auto"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalAdmin">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Templates Modal -->
+  <div id="modalTemplates" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3>排版模板管理</h3>
+        <button class="modal-close" data-close="modalTemplates">✕</button>
+      </div>
+      <div id="templatesList" class="templates-list"></div>
+      <div class="sub-card" style="margin-top:12px">
+        <div style="font-size:13px;font-weight:600;margin-bottom:8px">新增 / 更新自定义模板</div>
+        <div class="form-grid">
+          <div class="field"><label>模板名称 *</label><input id="tplName" type="text" placeholder="如：某某大学硕士模板" /></div>
+          <div class="field"><label>说明</label><input id="tplDesc" type="text" placeholder="简短描述" /></div>
+          <div class="field"><label>标题字体</label><input id="tplTitleFont" type="text" value="黑体" /></div>
+          <div class="field"><label>正文字体</label><input id="tplBodyFont" type="text" value="宋体" /></div>
+          <div class="field"><label>英文字体</label><input id="tplEnFont" type="text" value="Times New Roman" /></div>
+          <div class="field"><label>正文字号 (pt)</label><input id="tplSize" type="number" step="0.5" value="12" /></div>
+          <div class="field"><label>行距倍值</label><input id="tplLine" type="number" step="0.1" value="1.5" /></div>
+          <div class="field"><label>首行缩进 (字符)</label><input id="tplIndent" type="number" step="0.5" value="2" /></div>
+          <div class="field"><label>上/下边距 (cm)</label><input id="tplMarginTB" type="number" step="0.1" value="2.54" /></div>
+          <div class="field"><label>左/右边距 (cm)</label><input id="tplMarginLR" type="number" step="0.1" value="3.17" /></div>
+        </div>
+        <div style="margin-top:10px;text-align:right">
+          <button id="btnSaveTemplate" class="btn btn-primary btn-sm">保存模板</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Paste References Modal -->
+  <div id="modalPaste" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3>知网 / 万方 / 维普 规范文献导入（GB/T 7714—2015）</h3>
+        <button class="modal-close" data-close="modalPaste">✕</button>
+      </div>
+      <div class="paste-guide-box">
+        <strong>📘 知网 3 步规范导出（合规免爬虫，自动识别格式）：</strong>
+        <ol>
+          <li>在知网勾选需要的论文 → 点击 <strong>「导出与分析」→「导出文献」</strong>。</li>
+          <li><strong>推荐选 RefWorks / NoteExpress / EndNote / RIS / BibTeX</strong>（可完整带入<strong>中文摘要、卷期页码与 DOI</strong>）；也可直接选 <strong>GB/T 7714-2015 引文</strong>。</li>
+          <li>点「复制」粘贴到下方文本框，或点「导出」后直接上传文件（自动兼容 UTF-8 / GBK，绝不乱码）。</li>
+        </ol>
+      </div>
+      <div class="paste-file-row">
+        <label class="btn btn-ghost btn-sm file-btn" style="margin:0">
+          📂 上传导出文件（.txt / .ris / .enw / .bib / .net / .ciw）
+          <input id="pasteFileInput" type="file" accept=".txt,.ris,.enw,.bib,.net,.ciw" hidden />
+        </label>
+        <span class="muted" style="font-size:12px">选择文件后自动解析并入库（≤ 2MB）</span>
+      </div>
+      <div class="field" style="margin-top:10px">
+        <label>或直接粘贴题录（自动识别 RefWorks / NoteExpress / EndNote / RIS / BibTeX / CNKI 自定义 / GB/T 7714 / 表格行）</label>
+        <textarea id="pasteText" rows="10" placeholder="示例 1（知网 RefWorks，推荐，含摘要）：&#10;RT Journal Article&#10;A1 张三; 李四;&#10;T1 基于大语言模型的学术写作辅助研究&#10;JF 计算机科学&#10;YR 2025&#10;VO 52&#10;IS 03&#10;OP 12-20&#10;AB 本文探讨了大语言模型在学术写作中的协同应用……&#10;&#10;示例 2（GB/T 7714-2015 引文）：&#10;张三, 李四. 基于大语言模型的学术写作辅助研究[J]. 计算机科学, 2025, 52(3): 12-20."></textarea>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalPaste">取消</button>
+        <button id="btnSubmitPaste" class="btn btn-primary">解析并导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mode B External Agent Protocol Modal -->
+  <div id="modalModeB" class="modal hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-head">
+        <h3 id="modeBTitle">外部 Agent 协作协议 (Mode B)</h3>
+        <button class="modal-close" data-close="modalModeB">✕</button>
+      </div>
+      <p class="muted" id="modeBHint" style="font-size:13px;margin:0 0 10px"></p>
+      <div id="modeBPrompts" class="modeb-prompts"></div>
+      <div class="field" style="margin-top:12px">
+        <label id="modeBSubmitLabel">粘贴外部 Agent 返回结果</label>
+        <textarea id="modeBInput" rows="10" placeholder="粘贴 JSON 或分片 Markdown…"></textarea>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalModeB">关闭</button>
+        <button id="btnSubmitModeB" class="btn btn-primary">提交结果并更新状态</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Onboarding Wizard Modal -->
+  <div id="modalOnboarding" class="modal hidden">
+    <div class="modal-card modal-lg onboard-modal">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <h3 style="margin:0">📖 文枢新手上手指南</h3>
+          <span id="onboardStepCounter" class="pill pill-muted">1 / 4</span>
+        </div>
+        <button id="btnCloseOnboard" class="modal-close" type="button" aria-label="关闭新手指南">✕</button>
+      </div>
+
+      <div id="onboardStepper" class="onboard-stepper" role="tablist" aria-label="新手引导步骤">
+        <button type="button" class="onboard-step-btn active" data-ostep="0"><span class="os-idx">1</span><span>选用法</span></button>
+        <button type="button" class="onboard-step-btn" data-ostep="1"><span class="os-idx">2</span><span>建项与模板</span></button>
+        <button type="button" class="onboard-step-btn" data-ostep="2"><span class="os-idx">3</span><span>五步流程</span></button>
+        <button type="button" class="onboard-step-btn" data-ostep="3"><span class="os-idx">4</span><span>立即上手</span></button>
+      </div>
+
+      <div class="onboard-body">
+        <!-- Pane 0: Environment check & Mode comparison -->
+        <div class="onboard-pane" data-opane="0">
+          <div id="onboardLiveStatus" class="onboard-live-banner">正在检测当前环境配置…</div>
+          <div class="onboard-grid">
+            <div class="onboard-card">
+              <div class="oc-head"><strong>Mode A · 一键全自动</strong><span class="pill">最省心</span></div>
+              <p class="muted">点一下「运行全流程」，平台内置多智能体自动完成规划、文献检索、分片写作、审稿与统合导出。</p>
+              <ul>
+                <li>适合零基础快速出初稿</li>
+                <li>实时 SSE 控制台透明可查</li>
+                <li>Web 版可直接用赠送积分开写</li>
+              </ul>
+            </div>
+            <div class="onboard-card">
+              <div class="oc-head"><strong>BYOK · 自有密钥</strong><span class="pill pill-ok">推荐</span></div>
+              <p class="muted">填入你自己的 DeepSeek / 通义 / OpenAI 兼容 API Key，直接调用模型，不扣平台积分。</p>
+              <ul>
+                <li>密钥经强加密保护保存</li>
+                <li>支持规划/审稿与写作分离选型</li>
+                <li>长论文成本更低更自由</li>
+              </ul>
+            </div>
+            <div class="onboard-card">
+              <div class="oc-head"><strong>Mode B · 外部协作</strong><span class="pill pill-muted">免 API</span></div>
+              <p class="muted">没有 API Key 也没关系：一键导出分片 Prompt，交给任意外部对话 AI 工具写完粘贴回填。</p>
+              <ul>
+                <li>零 API 费用照常体验全流程</li>
+                <li>保留术语表、引用校验与 Word 排版</li>
+                <li>Web 版支持生成 PAT 令牌直连</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pane 1: Project creation, school templates, materials & literature -->
+        <div class="onboard-pane hidden" data-opane="1">
+          <p class="muted onboard-lead">建好项目后只需做好这三件事，后面写出来的论文才规范、真实、像自己的研究：</p>
+          <div class="onboard-grid">
+            <div class="onboard-card">
+              <div class="oc-head"><strong>📐 选对文种与校级模板</strong></div>
+              <p class="muted">支持毕业初稿、开题报告、文献综述、设计方案报告等文种；模板已内置<strong>通用</strong>及<strong>贵州师范大学全套 4 套官方专属模板</strong>。</p>
+              <ul>
+                <li>开题报告自动导出 4×8 合并表格</li>
+                <li>支持自动附带官方《诚信声明》页</li>
+                <li>可在「📐 排版模板」新增本校参数</li>
+              </ul>
+            </div>
+            <div class="onboard-card">
+              <div class="oc-head"><strong>🔒 上传资料自动脱敏</strong></div>
+              <p class="muted">在「1. 课题与规划」可上传 <code>.docx / .pdf / .txt / .md</code> 已有提纲、开题要点或研究数据说明。</p>
+              <ul>
+                <li>发送给大模型前自动掩码隐私信息</li>
+                <li>覆盖手机号、身份证号、学号、邮箱</li>
+                <li>素材越清晰，大纲与术语表越贴题</li>
+              </ul>
+            </div>
+            <div class="onboard-card">
+              <div class="oc-head"><strong>📚 真实文献零门槛</strong></div>
+              <p class="muted">OpenAlex 与 Crossref <strong>免注册、免费</strong>；查中文最新期刊支持<strong>直达知网检索</strong>，及 RefWorks / NoteExpress / EndNote / RIS / BibTeX / GB/T 7714 粘贴或文件上传导入。</p>
+              <ul>
+                <li>填写常用邮箱即可进免费快速池</li>
+                <li>Semantic Scholar 仅英文前沿可选</li>
+                <li>勾选文献自动按 [1..n] 编号引用</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pane 2: 5-stage pipeline & 3 golden rules -->
+        <div class="onboard-pane hidden" data-opane="2">
+          <p class="muted onboard-lead">推荐按下面 5 个阶段顺序推进，每一步都可以单独重跑或手动微调：</p>
+          <div class="onboard-flow">
+            <div class="of-step"><span class="of-num">1</span><strong>课题与规划</strong><span class="muted">建大纲、定术语表与全文约束</span></div>
+            <div class="of-step"><span class="of-num">2</span><strong>真实文献</strong><span class="muted">检索或粘贴，勾选真实题录</span></div>
+            <div class="of-step"><span class="of-num">3</span><strong>章节写作</strong><span class="muted">分片并发生成，可单节精修</span></div>
+            <div class="of-step"><span class="of-num">4</span><strong>审稿与质检</strong><span class="muted">查越界角标、重复与表达套话</span></div>
+            <div class="of-step"><span class="of-num">5</span><strong>统合与导出</strong><span class="muted">润色摘要并导出规范 Word</span></div>
+          </div>
+          <div class="onboard-tips">
+            <strong>💡 新手 3 条避坑铁律</strong>
+            <ul>
+              <li><strong>先文献，后写作（建议 ≥10 篇）：</strong>正文只会引用已勾选的真实文献编号，先备齐文献能大幅减少缺引与越界角标。</li>
+              <li><strong>善用「单节 AI 重写」：</strong>某一段不满意不用整篇重写，在「3. 章节写作」选中该节补充写作意图后再重写更省时省额度。</li>
+              <li><strong>导出前一定点一次「统一术语 + 重排引用」：</strong>在「4. 审稿与质检」收尾清理后，导出 Word 的三线表、脚注编号与参考文献顺序才会严丝合缝。</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- Pane 3: Action cards -->
+        <div class="onboard-pane hidden" data-opane="3">
+          <p class="muted onboard-lead">选一种最顺手的方式立刻开始你的第一篇论文：</p>
+          <div class="onboard-grid">
+            <button id="btnOnboardCreate" type="button" class="onboard-action-card primary">
+              <span class="oa-icon">＋</span>
+              <strong>新建我的正式项目</strong>
+              <span class="muted">填入题目、选择文种与学校模板，直接开启写作流程</span>
+            </button>
+            <button id="btnOnboardDemo" type="button" class="onboard-action-card">
+              <span class="oa-icon">✨</span>
+              <strong>一键体验示例项目（零消耗）</strong>
+              <span class="muted">自动生成含默认大纲与 3 条经典文献的演示项目，不扣 Token</span>
+            </button>
+            <button id="btnOnboardSettings" type="button" class="onboard-action-card">
+              <span class="oa-icon">⚙</span>
+              <strong>检查模型与数据源设置</strong>
+              <span class="muted">配置 API Key / BYOK 分阶段模型，或填写免费文献库联系邮箱</span>
+            </button>
+          </div>
+          <div id="onboardRestoreWrap" class="onboard-restore hidden">
+            <span class="muted">你之前收起了工作台顶部的「下一步」引导条，需要时可重新显示：</span>
+            <button id="btnRestoreGuideStrip" type="button" class="btn btn-ghost btn-xs">恢复顶部引导条</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="onboard-foot">
+        <label class="checkbox-lbl"><input id="onboardDontShow" type="checkbox" checked /> 不再自动弹出（随时可从顶栏打开）</label>
+        <div class="btn-group">
+          <button id="btnOnboardSkip" class="btn btn-ghost btn-sm" type="button">跳过</button>
+          <button id="btnOnboardPrev" class="btn btn-ghost btn-sm" type="button">← 上一步</button>
+          <button id="btnOnboardNext" class="btn btn-primary btn-sm" type="button">下一步 →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/js/app.js?v=2.4.6"></script>
+  <script src="/js/motion.js?v=2.4.6"></script>
+</body>
+</html>

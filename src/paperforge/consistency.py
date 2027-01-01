@@ -1,0 +1,449 @@
+"""Domain-neutral consistency, citation, repetition, word-budget, and style diagnostics.
+
+All terminology checks and automatic unifications are driven dynamically by each
+project's own ResearchPlan.glossary — zero hardcoded discipline terms.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from typing import Any
+
+from . import storage, templates
+
+
+def count_chars(text: str) -> int:
+    """Count non-whitespace characters (standard Chinese thesis character metric)."""
+    return len(re.sub(r"\s+", "", text or ""))
+
+
+def _is_ascii_term(term: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9_\-\.]+", term))
+
+
+def _term_pattern(term: str) -> re.Pattern[str]:
+    if _is_ascii_term(term):
+        # Word boundary prevents e.g. "GPT-4" matching inside "GPT-4o", "Transformer" inside "Transformer-XL",
+        # or domain names like "careerloom.app" matching "careerloom".
+        return re.compile(
+            rf"(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-){re.escape(term)}(?![A-Za-z0-9_]|[-/][A-Za-z0-9_]|\.[A-Za-z])"
+        )
+    return re.compile(re.escape(term))
+
+
+def extract_citations(text: str) -> list[int]:
+    """Extract citation numbers from [1], [1,2], [1-3], [1, 3-5] in order of appearance.
+
+    Ignores mathematical intervals starting with 0 such as [0, 1] or [0, 100].
+    """
+    nums: list[int] = []
+    for grp in re.findall(r"\[(\d+(?:\s*[,，\-–]\s*\d+)*)\]", text or ""):
+        parts = [p.strip() for p in re.split(r"[,，]", grp) if p.strip()]
+        # Skip intervals like [0, 1] or [0, 100]
+        if any(p.isdigit() and int(p) == 0 for p in parts):
+            continue
+        for part in parts:
+            rng = re.split(r"[\-–]", part)
+            if len(rng) == 2 and rng[0].strip().isdigit() and rng[1].strip().isdigit():
+                a, b = int(rng[0].strip()), int(rng[1].strip())
+                if 1 <= a <= b <= 999 and (b - a) <= 30:
+                    nums.extend(range(a, b + 1))
+            elif part.isdigit() and int(part) >= 1:
+                nums.append(int(part))
+    return nums
+
+
+def extract_glossary(project: dict[str, Any]) -> list[dict[str, Any]]:
+    meta = project.get("meta") or {}
+    plan = meta.get("plan") or {}
+    raw = plan.get("glossary") or []
+    entries: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        canon = str(item.get("canonical") or "").strip()
+        if not canon:
+            continue
+        variants = [
+            str(v).strip()
+            for v in (item.get("variants") or [])
+            if str(v).strip() and str(v).strip() != canon
+        ]
+        if variants:
+            entries.append({"canonical": canon, "variants": variants})
+    return entries
+
+
+def check_consistency(
+    project: dict[str, Any],
+    sections: list[dict[str, Any]],
+    refs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Run deterministic cross-section quality & consistency checks."""
+    issues: list[dict[str, Any]] = []
+    glossary = extract_glossary(project)
+
+    # 1. Dynamic glossary terminology consistency
+    for entry in glossary:
+        canon = entry["canonical"]
+        for variant in entry["variants"]:
+            pat = _term_pattern(variant)
+            hit_secs = [s["heading"] for s in sections if pat.search(s.get("content") or "")]
+            if hit_secs:
+                issues.append({
+                    "type": "术语",
+                    "severity": "warning",
+                    "section": hit_secs[0],
+                    "sections": hit_secs[:6],
+                    "detail": f"检测到非统一表述「{variant}」，规范术语为「{canon}」",
+                    "fix": f"将「{variant}」统一替换为「{canon}」",
+                })
+
+    # 2. Cross-section duplicate paragraphs & repeated sentences
+    seen_para: dict[str, str] = {}
+    sent_locs: dict[str, list[str]] = {}
+    for s in sections:
+        content = s.get("content") or ""
+        for para in re.split(r"\n\s*\n", content):
+            key = re.sub(r"[\s，。；、！？,.!?]", "", para)[:45]
+            if len(key) >= 25:
+                if key in seen_para and seen_para[key] != s["heading"]:
+                    issues.append({
+                        "type": "重复",
+                        "severity": "error",
+                        "section": s["heading"],
+                        "sections": [seen_para[key], s["heading"]],
+                        "detail": f"与「{seen_para[key]}」存在高度重复段落",
+                        "fix": "删去重复表述，改为承接引用或补充本节独有论证",
+                    })
+                else:
+                    seen_para[key] = s["heading"]
+
+        for sent in re.split(r"(?<=[。！？])", content):
+            norm = re.sub(r"\s+", "", sent)
+            if len(norm) >= 22:
+                sent_locs.setdefault(norm, []).append(s["heading"])
+
+    dup_sentences = {k: v for k, v in sent_locs.items() if len(v) > 1}
+    if dup_sentences:
+        sample = next(iter(dup_sentences.items()))
+        issues.append({
+            "type": "重复",
+            "severity": "warning",
+            "section": sample[1][0],
+            "sections": list(dict.fromkeys(sample[1]))[:4],
+            "detail": f"全文存在 {len(dup_sentences)} 处重复长句（示例：{sample[0][:28]}…）",
+            "fix": "改写或精简重复句子，避免跨节复述同一观点",
+        })
+
+    # 3. Citation validity & coverage
+    full_body = "\n".join(s.get("content") or "" for s in sections)
+    ordered_cites = extract_citations(full_body)
+    cited_set = set(ordered_cites)
+    ref_count = len(refs)
+    bad_cites = sorted(c for c in cited_set if c < 1 or c > ref_count)
+    valid_cited = sorted(c for c in cited_set if 1 <= c <= ref_count)
+    uncited = [i for i in range(1, ref_count + 1) if i not in cited_set]
+
+    if bad_cites:
+        issues.append({
+            "type": "引用",
+            "severity": "error",
+            "section": "",
+            "sections": [],
+            "detail": f"存在越界引用角标：{bad_cites}（当前已选文献共 {ref_count} 篇）",
+            "fix": "删除越界角标，或核对后改为有效文献编号",
+        })
+    if ref_count > 0 and len(uncited) > max(2, int(ref_count * 0.35)):
+        issues.append({
+            "type": "引用",
+            "severity": "warning",
+            "section": "",
+            "sections": [],
+            "detail": f"有 {len(uncited)}/{ref_count} 篇已选文献尚未在正文中引用（如 {uncited[:8]}）",
+            "fix": "在相关综述或论证章节合理补充引用，或取消勾选不需要的文献",
+        })
+
+    # Check first-appearance order monotonicity (GB/T 7714 sequential numbering check)
+    first_seen: list[int] = []
+    for c in ordered_cites:
+        if 1 <= c <= ref_count and c not in first_seen:
+            first_seen.append(c)
+    non_sequential = first_seen != sorted(first_seen) and len(first_seen) >= 2
+
+    # 4. Word budget & missing sections
+    section_stats: list[dict[str, Any]] = []
+    empty_secs: list[str] = []
+    for s in sections:
+        words = count_chars(s.get("content") or "")
+        target = int(s.get("target_words") or 0)
+        section_stats.append({
+            "id": s["id"],
+            "heading": s["heading"],
+            "level": s["level"],
+            "words": words,
+            "target_words": target,
+        })
+        if words < 80:
+            empty_secs.append(s["heading"])
+        elif target >= 200 and abs(words - target) / target > 0.35:
+            direction = "偏短" if words < target else "偏长"
+            issues.append({
+                "type": "字数",
+                "severity": "warning",
+                "section": s["heading"],
+                "sections": [s["heading"]],
+                "detail": f"实写 {words} 字，目标 {target} 字（{direction}超过 35%）",
+                "fix": "按目标篇幅适度扩充核心论证或精简冗余表述",
+            })
+
+    if empty_secs:
+        issues.append({
+            "type": "完整性",
+            "severity": "error",
+            "section": empty_secs[0],
+            "sections": empty_secs,
+            "detail": f"有 {len(empty_secs)} 个章节尚未写作或内容过短（<80 字）",
+            "fix": "补写缺失章节后再导出",
+        })
+
+    total_chars = sum(x["words"] for x in section_stats)
+    target_total = int(project.get("words") or 10000)
+    completion = round(total_chars / target_total * 100, 1) if target_total else 0.0
+
+    # 5. School-specific compliance hints (e.g., GZNU quality standard, non-blocking warnings/info)
+    owner = str(project.get("user_id") or "local")
+    tpl = templates.get_template(project.get("school_template"), user_id=owner)
+    if tpl.get("school_name") == "贵州师范大学":
+        min_refs = int(tpl.get("min_refs") or 10)
+        if ref_count < min_refs:
+            issues.append({
+                "type": "校级规范",
+                "severity": "warning",
+                "section": "",
+                "sections": [],
+                "detail": f"贵州师范大学规范建议参考文献原则上不少于 {min_refs} 篇（当前已选 {ref_count} 篇）",
+                "fix": f"建议补充至 {min_refs} 篇及以上正式学术文献，并适当纳入外文文献",
+            })
+        doc_type = str(project.get("doc_type") or "")
+        meta = project.get("meta") or {}
+        abs_zh = str((meta.get("abstract") or {}).get("abstract_zh") or "").strip()
+        abs_limit = int(tpl.get("abstract_max_chars") or 300)
+        if doc_type == "毕业初稿" and count_chars(abs_zh) > abs_limit:
+            issues.append({
+                "type": "校级规范",
+                "severity": "warning",
+                "section": "",
+                "sections": [],
+                "detail": f"贵州师范大学模板要求中文摘要控制在 {abs_limit} 字以内（当前 {count_chars(abs_zh)} 字）",
+                "fix": f"请精简中文摘要至 {abs_limit} 字以内，保留目的、方法、结果与结论核心句",
+            })
+        if doc_type == "文献综述" and 0 < total_chars < 1500:
+            issues.append({
+                "type": "校级规范",
+                "severity": "info",
+                "section": "",
+                "sections": [],
+                "detail": f"贵州师范大学要求毕业论文类文献综述约 2000 字（当前 {total_chars} 字）",
+                "fix": "可适当充实分类比较与批判性述评内容",
+            })
+        if doc_type == "设计方案报告" and 0 < total_chars < 1100:
+            issues.append({
+                "type": "校级规范",
+                "severity": "info",
+                "section": "",
+                "sections": [],
+                "detail": f"贵州师范大学要求毕业设计类设计方案报告约 1500 字（当前 {total_chars} 字）",
+                "fix": "可适当补充开发工具、功能布局与数据库/架构实现思路",
+            })
+
+    error_count = sum(1 for x in issues if x["severity"] == "error")
+
+    return {
+        "ok": error_count == 0 and len(issues) == 0,
+        "can_export": error_count == 0 and total_chars > 0,
+        "total_chars": total_chars,
+        "target_words": target_total,
+        "completion": completion,
+        "reference_count": ref_count,
+        "cited_count": len(valid_cited),
+        "bad_citations": bad_cites,
+        "uncited_refs": uncited[:30],
+        "non_sequential_citations": non_sequential,
+        "duplicate_sentence_count": len(dup_sentences),
+        "sections": section_stats,
+        "style": style_diagnostics(full_body),
+        "issues": issues,
+    }
+
+
+def fix_terms_in_text(text: str, glossary: list[dict[str, Any]]) -> tuple[str, int]:
+    """Replace glossary variants with canonical terms safely (longest variant first)."""
+    if not text or not glossary:
+        return text, 0
+    # Flatten & sort longest variant first to avoid partial shadowing
+    pairs: list[tuple[str, str]] = []
+    for entry in glossary:
+        canon = entry["canonical"]
+        for v in entry["variants"]:
+            if v and v != canon:
+                pairs.append((v, canon))
+    pairs.sort(key=lambda kv: -len(kv[0]))
+
+    updated = text
+    total_repl = 0
+    for variant, canon in pairs:
+        pat = _term_pattern(variant)
+        updated, n = pat.subn(canon, updated)
+        total_repl += n
+    return updated, total_repl
+
+
+def fix_terms(project_id: str) -> dict[str, Any]:
+    """Unify terminology across all sections using the project's dynamic glossary."""
+    proj = storage.get_project(project_id)
+    if not proj:
+        raise ValueError("项目不存在")
+    glossary = extract_glossary(proj)
+    if not glossary:
+        return {"modified_sections": 0, "replacements": 0, "glossary_size": 0}
+
+    sections = storage.list_sections(project_id)
+    modified = 0
+    total_repl = 0
+    for s in sections:
+        c0 = s.get("content") or ""
+        c1, n = fix_terms_in_text(c0, glossary)
+        if n > 0 and c1 != c0:
+            storage.update_section(s["id"], {"content": c1})
+            modified += 1
+            total_repl += n
+    return {
+        "modified_sections": modified,
+        "replacements": total_repl,
+        "glossary_size": len(glossary),
+    }
+
+
+def strip_bad_citations(text: str, ref_count: int) -> str:
+    """Remove out-of-range citation markers while keeping valid ones intact."""
+    if not text:
+        return text
+
+    def _repl(match: re.Match[str]) -> str:
+        raw = match.group(1)
+        kept: list[str] = []
+        for part in re.split(r"[,，]", raw):
+            p = part.strip()
+            if p.isdigit() and 1 <= int(p) <= ref_count:
+                kept.append(p)
+            else:
+                rng = re.split(r"[\-–]", p)
+                if len(rng) == 2 and rng[0].strip().isdigit() and rng[1].strip().isdigit():
+                    a, b = int(rng[0].strip()), int(rng[1].strip())
+                    if 1 <= a <= b <= ref_count:
+                        kept.append(f"{a}-{b}")
+        return f"[{','.join(kept)}]" if kept else ""
+
+    return re.sub(r"\[(\d+(?:\s*[,，\-–]\s*\d+)*)\]", _repl, text)
+
+
+def compress_citation_numbers(nums: list[int]) -> str:
+    """[1,2,3,5] -> '1-3,5' (GB/T 7714 sequential numbering style)."""
+    uniq = sorted(set(n for n in nums if n > 0))
+    if not uniq:
+        return ""
+    parts: list[str] = []
+    start = prev = uniq[0]
+    for n in uniq[1:]:
+        if n == prev + 1:
+            prev = n
+            continue
+        parts.append(f"{start}-{prev}" if prev - start >= 2 else ",".join(str(x) for x in range(start, prev + 1)))
+        start = prev = n
+    parts.append(f"{start}-{prev}" if prev - start >= 2 else ",".join(str(x) for x in range(start, prev + 1)))
+    return ",".join(parts)
+
+
+def remap_citations(text: str, mapping: dict[int, int]) -> str:
+    """Rewrite citation markers using an old->new number mapping; unknown numbers are dropped."""
+    if not text:
+        return text
+
+    def _repl(match: re.Match[str]) -> str:
+        new_nums = [mapping[n] for n in extract_citations(match.group(0)) if n in mapping]
+        packed = compress_citation_numbers(new_nums)
+        return f"[{packed}]" if packed else ""
+
+    return re.sub(r"\[(\d+(?:\s*[,，\-–]\s*\d+)*)\]", _repl, text)
+
+
+def first_appearance_order(texts: list[str], ref_count: int) -> list[int]:
+    order: list[int] = []
+    for t in texts:
+        for n in extract_citations(t):
+            if 1 <= n <= ref_count and n not in order:
+                order.append(n)
+    return order
+
+
+# ------------------------------------------------------------------ Style / Cliché Diagnostics
+_CLICHES: list[tuple[str, int, str]] = [
+    (r"首先[，,].{0,40}其次[，,].{0,40}(?:最后|再次)", 8, "机械三段式"),
+    (r"其一[，,].{0,80}其二[，,].{0,80}其三", 8, "其一/其二/其三排比"),
+    (r"综上所述|总而言之|由此可见|不难看出", 5, "总结套语"),
+    (r"随着.{0,18}的(?:不断)?(?:发展|进步|深入)", 7, "时代背景套话"),
+    (r"在当今社会|在如今|新时代背景下", 6, "空泛开场"),
+    (r"具有(?:重要|深远)的?(?:理论|现实|实践)?意义", 5, "意义空转"),
+    (r"不可(?:忽视|或缺)|日益(?:成为|凸显|重要)", 4, "高频修饰套语"),
+    (r"值得注意的是", 5, "提示套语"),
+    (r"在一定程度上|在某种程度上|从某种意义上", 4, "模糊限定"),
+]
+
+
+def style_diagnostics(text: str) -> dict[str, Any]:
+    """Heuristic academic writing style check (AI cliché & rhythm signals)."""
+    clean = re.sub(r"\s+", "", text or "")
+    if len(clean) < 80:
+        return {"score": 0, "level": "样本过短", "hits": [], "suggestions": []}
+
+    raw_score = 0
+    hits: list[dict[str, Any]] = []
+    for pat, weight, label in _CLICHES:
+        found = re.findall(pat, text)
+        if found:
+            raw_score += weight * min(len(found), 3)
+            hits.append({"pattern": label, "count": len(found)})
+
+    sents = [s.strip() for s in re.split(r"[。！？]", text) if len(s.strip()) > 3]
+    if len(sents) >= 5:
+        lens = [len(s) for s in sents]
+        mean = sum(lens) / len(lens)
+        std = (sum((x - mean) ** 2 for x in lens) / len(lens)) ** 0.5
+        cv = std / mean if mean else 1.0
+        if cv < 0.30:
+            raw_score += 12
+            hits.append({"pattern": "句长过于均匀", "count": 0})
+        long_ratio = sum(1 for x in lens if x > 65) / len(lens)
+        if long_ratio > 0.5:
+            raw_score += 8
+            hits.append({"pattern": "超长句占比过高", "count": round(long_ratio * 100)})
+
+    bigrams = [clean[i : i + 2] for i in range(len(clean) - 1)]
+    if bigrams:
+        ttr = len(set(bigrams)) / len(bigrams)
+        if ttr < 0.34:
+            raw_score += 8
+            hits.append({"pattern": "高频词重复偏高", "count": round(ttr, 2)})
+
+    score = max(0, min(100, int(raw_score * 1.5)))
+    level = "低" if score < 30 else ("中" if score < 60 else "高")
+    suggestions: list[str] = []
+    names = {h["pattern"] for h in hits}
+    if names & {"机械三段式", "其一/其二/其三排比"}:
+        suggestions.append("打散「首先/其次/最后」排比结构，改用因果、对比或递进衔接。")
+    if "句长过于均匀" in names or "超长句占比过高" in names:
+        suggestions.append("长短句交替，适当拆分 65 字以上的复合长句。")
+    if names & {"总结套语", "提示套语", "时代背景套话"}:
+        suggestions.append("删去「随着…的发展」「值得注意的是」「综上所述」等模板过渡语。")
+    return {"score": score, "level": level, "hits": hits, "suggestions": suggestions}

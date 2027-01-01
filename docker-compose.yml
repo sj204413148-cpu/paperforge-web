@@ -1,0 +1,90 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-paperforge}
+      POSTGRES_USER: ${POSTGRES_USER:-paperforge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env.web 中设置 POSTGRES_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-paperforge} -d ${POSTGRES_DB:-paperforge}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env.web
+    environment:
+      DEPLOY_MODE: web
+      PAPERFORGE_DATA_DIR: /app/data
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-paperforge}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-paperforge}
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - app_blobs:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["sh", "-c", "alembic upgrade head && uvicorn paperforge.api:app --host 0.0.0.0 --port 8848 --workers 2 --proxy-headers --forwarded-allow-ips='*'"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env.web
+    environment:
+      DEPLOY_MODE: web
+      PAPERFORGE_DATA_DIR: /app/data
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-paperforge}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-paperforge}
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - app_blobs:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+    command: ["arq", "paperforge.worker.WorkerSettings"]
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      # 启用 HTTPS 时取消下方注释并挂载证书目录
+      # - "443:443"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./web:/usr/share/nginx/html:ro
+      # - ./deploy/certs:/etc/nginx/certs:ro
+    depends_on:
+      - api
+
+volumes:
+  pg_data:
+  redis_data:
+  app_blobs:
