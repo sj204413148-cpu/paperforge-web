@@ -7,6 +7,7 @@ import re
 import secrets
 import time
 from contextlib import asynccontextmanager
+from io import BytesIO
 from typing import Any
 from urllib.parse import quote
 
@@ -14,6 +15,7 @@ from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, Request,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import IntegrityError
 
 from . import (
     __version__,
@@ -86,7 +88,57 @@ MAX_REF_IMPORT_BYTES = 2 * 1024 * 1024
 MAX_FIGURE_BYTES = 10 * 1024 * 1024
 MAX_TEMPLATE_DOCX_BYTES = 10 * 1024 * 1024
 MAX_MATERIAL_CHARS = 20000
+_MATERIAL_HEAD_KEEP = 6000
+_UPLOAD_CHUNK_BYTES = 256 * 1024
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_SENSITIVE_ERR_RE = re.compile(r"(https?://|sk-[A-Za-z0-9_\-]{6,}|Traceback|psycopg|sqlalchemy|SELECT\s+|INSERT\s+)", re.I)
+
+
+async def _read_upload_limited(file: UploadFile, max_bytes: int, err_msg: str) -> bytes:
+    """Stream upload in chunks and abort immediately once max_bytes is exceeded."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(413, err_msg)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _merge_material_preserving_head(existing: str, addition: str, max_chars: int = MAX_MATERIAL_CHARS) -> tuple[str, bool]:
+    merged = (f"{existing.strip()}\n\n{addition.strip()}" if existing.strip() else addition.strip()).strip()
+    if len(merged) <= max_chars:
+        return merged, False
+    marker = "\n\n…（中间过长材料已自动省略，所有原始上传文件仍完整保存）…\n\n"
+    head_keep = min(_MATERIAL_HEAD_KEEP, max_chars // 3)
+    tail_keep = max(500, max_chars - head_keep - len(marker))
+    return f"{merged[:head_keep].rstrip()}{marker}{merged[-tail_keep:].lstrip()}", True
+
+
+def _sanitize_web_error(exc: Exception) -> str:
+    if not is_web_mode():
+        return str(exc)
+    msg = str(exc or "").strip()
+    if isinstance(exc, llm.LLMError):
+        log.warning("Sanitized upstream LLMError for web client: %s", msg)
+        if "超时" in msg or "Timeout" in msg:
+            return "模型接口响应超时，请稍后重试"
+        m = re.search(r"HTTP\s*(\d{3})", msg)
+        if m:
+            return f"模型接口返回错误（HTTP {m.group(1)}），请检查模型配置或稍后重试"
+        if "未配置" in msg:
+            return msg
+        if "不允许" in msg or "受限内网" in msg:
+            return "自定义模型地址未通过安全校验"
+        return "模型接口调用失败，请检查配置或稍后重试"
+    if _SENSITIVE_ERR_RE.search(msg) or len(msg) > 180:
+        log.warning("Sanitized RuntimeError for web client: %s", msg)
+        return "操作暂时无法完成，请稍后重试"
+    return msg or "操作暂时无法完成，请稍后重试"
 
 
 def ensure_bootstrap_admin() -> dict[str, Any] | None:
@@ -110,16 +162,23 @@ def ensure_bootstrap_admin() -> dict[str, Any] | None:
         return existing
     pw_hash = crypto.hash_password(password)
     init_credits = billing.effective_initial_user_credits()
-    user = storage.create_user(
-        email,
-        username,
-        pw_hash,
-        role="admin",
-        initial_credits=init_credits,
-        grant_reason="预设管理员初始化额度",
-    )
-    log.info("Bootstrapped preset admin account: %s", email)
-    return user
+    try:
+        user = storage.create_user(
+            email,
+            username,
+            pw_hash,
+            role="admin",
+            initial_credits=init_credits,
+            grant_reason="预设管理员初始化额度",
+        )
+        log.info("Bootstrapped preset admin account: %s", email)
+        return user
+    except IntegrityError:
+        # Another worker created the bootstrap admin concurrently
+        existing = storage.get_user_by_email(email)
+        if existing and existing.get("role") != "admin":
+            return storage.promote_user_admin(str(existing["id"]))
+        return existing
 
 
 @asynccontextmanager
@@ -159,7 +218,7 @@ async def _quota_error(_: Request, exc: billing.InsufficientCreditsError):
 
 @app.exception_handler(RuntimeError)
 async def _runtime_error(_: Request, exc: RuntimeError):
-    return JSONResponse(status_code=409, content={"detail": str(exc)})
+    return JSONResponse(status_code=409, content={"detail": _sanitize_web_error(exc)})
 
 
 @app.exception_handler(Exception)
@@ -456,6 +515,7 @@ async def test_my_llm(
     body: LLMTestPayload,
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
+    charge_platform = False
     if is_web_mode():
         ratelimit.check_rate_limit(f"llm_test:{user.id}", 10, 60)
         if body.use_byok:
@@ -474,11 +534,15 @@ async def test_my_llm(
                 "llm_timeout": 20,
                 "llm_max_concurrency": 1,
                 "stage_models": {},
+                "enforce_public_ip": True,
             }
         else:
             cfg = get_platform_llm_config()
             if not llm_ready(cfg):
                 raise HTTPException(400, "平台暂未配置默认模型接口，请开启 BYOK 填写自有密钥测试")
+            if user.role != "admin":
+                billing.check_sufficient_credits(user.id, min_credits=1)
+                charge_platform = True
     else:
         from .config import load_config
 
@@ -499,9 +563,29 @@ async def test_my_llm(
     try:
         client = llm.AsyncLLMClient(cfg)
         result = await client.test_connection(model=cfg["llm_model"])
-        return ok(result)
     except llm.LLMError as exc:
-        raise HTTPException(502, str(exc)) from exc
+        raise HTTPException(502, _sanitize_web_error(exc)) from exc
+
+    if charge_platform:
+        p_tok = max(int(result.get("prompt_tokens") or 0), 1)
+        c_tok = int(result.get("completion_tokens") or 0)
+        t_tok = max(int(result.get("total_tokens") or 0), p_tok + c_tok)
+        billing.charge_usage(
+            user.id,
+            "",
+            "",
+            "llm_test",
+            llm.LLMResult(
+                content=str(result.get("reply") or ""),
+                model=str(result.get("model") or cfg["llm_model"]),
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                total_tokens=t_tok,
+                latency_ms=int(result.get("latency_ms") or 0),
+            ),
+            "platform",
+        )
+    return ok(result)
 
 
 @app.put("/api/v1/me/llm-config")
@@ -545,75 +629,6 @@ def put_my_llm_config(
         stage_models=stage_models,
     )
     return ok(billing.masked_user_llm_config(user.id))
-
-
-@app.post("/api/v1/me/change-password")
-def change_my_password(
-    body: ChangePasswordPayload,
-    response: Response,
-    user: auth.AuthUser = Depends(auth.get_current_user),
-):
-    if not is_web_mode():
-        raise HTTPException(400, "本地单机模式无需修改密码")
-    row = storage.get_user_by_id(user.id)
-    if not row or not crypto.verify_password(body.old_password, str(row.get("password_hash") or "")):
-        raise HTTPException(400, "原密码不正确")
-    storage.update_user_password(user.id, crypto.hash_password(body.new_password))
-    auth.issue_session(response, user)
-    return ok({"changed": True})
-
-
-@app.post("/api/v1/me/llm-test")
-async def test_my_llm(
-    body: LLMTestPayload,
-    user: auth.AuthUser = Depends(auth.get_current_user),
-):
-    if is_web_mode():
-        ratelimit.check_rate_limit(f"llm_test:{user.id}", 10, 60)
-        if body.use_byok:
-            existing = storage.get_user_llm_config(user.id) or {}
-            raw_url = (body.base_url or str(existing.get("base_url") or "")).strip()
-            safe_url = crypto.validate_external_base_url(raw_url, allow_private=False)
-            raw_key = body.api_key.strip()
-            if not raw_key and existing.get("api_key_encrypted"):
-                raw_key = crypto.decrypt_secret(str(existing["api_key_encrypted"]))
-            if not raw_key:
-                raise HTTPException(400, "请先填写 API Key")
-            cfg = {
-                "llm_base_url": safe_url,
-                "llm_api_key": raw_key,
-                "llm_model": (body.llm_model or str(existing.get("llm_model") or "deepseek-chat")).strip(),
-                "llm_timeout": 20,
-                "llm_max_concurrency": 1,
-                "stage_models": {},
-            }
-        else:
-            cfg = get_platform_llm_config()
-            if not llm_ready(cfg):
-                raise HTTPException(400, "平台暂未配置默认模型接口，请开启 BYOK 填写自有密钥测试")
-    else:
-        from .config import load_config
-
-        saved = load_config()
-        base_url = (body.base_url or str(saved.get("llm_base_url") or "")).strip()
-        api_key = (body.api_key or str(saved.get("llm_api_key") or "")).strip()
-        if not base_url or not api_key:
-            raise HTTPException(400, "请先填写 API Base URL 与 API Key")
-        cfg = {
-            "llm_base_url": base_url,
-            "llm_api_key": api_key,
-            "llm_model": (body.llm_model or str(saved.get("llm_model") or "deepseek-chat")).strip(),
-            "llm_timeout": 20,
-            "llm_max_concurrency": 1,
-            "stage_models": {},
-        }
-
-    try:
-        client = llm.AsyncLLMClient(cfg)
-        result = await client.test_connection(model=cfg["llm_model"])
-        return ok(result)
-    except llm.LLMError as exc:
-        raise HTTPException(502, str(exc)) from exc
 
 
 @app.get("/api/v1/me/credits/ledger")
@@ -740,9 +755,7 @@ async def extract_template_docx(
     name = file.filename or "template.docx"
     if not re.search(r"\.docx$", name, re.I):
         raise HTTPException(400, "仅支持上传 .docx 样例文档")
-    data = await file.read()
-    if len(data) > MAX_TEMPLATE_DOCX_BYTES:
-        raise HTTPException(413, "样例文档过大（上限 10MB）")
+    data = await _read_upload_limited(file, MAX_TEMPLATE_DOCX_BYTES, "样例文档过大（上限 10MB）")
     stem = re.sub(r"\.docx$", "", name, flags=re.I)[:30]
     try:
         tpl = templates.extract_template_from_docx(data, name=f"{stem}提取模板")
@@ -837,12 +850,13 @@ async def upload_material(
         ratelimit.check_rate_limit(f"upload:{user.id}", 20, 3600)
     proj = auth.require_project_access(pid, user)
     name = file.filename or "upload.txt"
-    if not re.search(r"\.(docx|pdf|txt|md)$", name, re.I):
+    ext_m = re.search(r"\.(docx|pdf|txt|md)$", name, re.I)
+    if not ext_m:
         raise HTTPException(400, "仅支持 .docx / .pdf / .txt / .md")
-    data = await file.read()
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, "文件过大（上限 20MB）")
-    stored = f"{storage.new_id()}_{sanitize_filename(name, 'upload.txt')}"
+    data = await _read_upload_limited(file, MAX_UPLOAD_BYTES, "文件过大（上限 20MB）")
+    # Use ID-only safe filename so very long ASCII/CJK names never lose extension or hit OS byte limits
+    ext = ext_m.group(1).lower()
+    stored = f"{storage.new_id()}.{ext}"
     owner = str(proj.get("user_id") or user.id)
     path = blob_store.save_bytes("uploads", owner, pid, stored, data)
     try:
@@ -850,12 +864,24 @@ async def upload_material(
     except Exception as exc:  # noqa: BLE001
         path.unlink(missing_ok=True)
         raise HTTPException(400, f"文件解析失败：{exc}") from exc
-    rec = storage.add_upload(pid, name, stored, len(data), len(text))
+    rec = storage.add_upload(pid, name[:200], stored, len(data), len(text))
     block = summarize_material(text, 3000)
+    merged_ok = False
+    truncated = False
+    warning = ""
     if block:
-        merged = ((proj.get("material") or "").strip() + f"\n\n【来自上传文件：{name}】\n{block}").strip()
-        storage.update_project(pid, {"material": merged[-MAX_MATERIAL_CHARS:]})
-    return ok({**rec, "excerpt": text[:300]})
+        merged, truncated = _merge_material_preserving_head(
+            str(proj.get("material") or ""),
+            f"【来自上传文件：{name[:120]}】\n{block}",
+            MAX_MATERIAL_CHARS,
+        )
+        storage.update_project(pid, {"material": merged})
+        merged_ok = True
+        if truncated:
+            warning = "合并后超出摘要上限，已保留开头核心背景与最新内容，中间部分省略（原始上传文件仍完整保存）"
+    else:
+        warning = "未提取到文字（可能是扫描件或纯图片 PDF），请改用可复制文本版或先做 OCR"
+    return ok({**rec, "excerpt": text[:300], "merged": merged_ok, "truncated": truncated, "warning": warning})
 
 
 @app.get("/api/v1/projects/{pid}/activities")
@@ -901,11 +927,16 @@ async def search(
         return y if 1900 <= y <= 2100 else None
 
     kind = payload.get("kind") if payload.get("kind") in ("journal", "thesis") else None
-    items = await scholar.search_all(
+    result = await scholar.search_all_with_meta(
         q, limit=max(5, min(int(payload.get("limit") or 20), 60)),
         lang=payload.get("lang"), year_from=_year("year_from"), year_to=_year("year_to"), kind=kind,
     )
-    return ok({"query": q, "count": len(items), "items": items})
+    return ok({
+        "query": q,
+        "count": len(result["items"]),
+        "items": result["items"],
+        "sources": result["sources"],
+    })
 
 
 @app.get("/api/v1/projects/{pid}/references")
@@ -993,9 +1024,7 @@ async def import_refs_file(
     name = file.filename or "cnki_export.txt"
     if not re.search(r"\.(txt|ris|enw|bib|net|ciw)$", name, re.I):
         raise HTTPException(400, "仅支持知网/文献管理器导出的 .txt / .ris / .enw / .bib / .net / .ciw 文件")
-    data = await file.read()
-    if len(data) > MAX_REF_IMPORT_BYTES:
-        raise HTTPException(413, "题录文件过大（上限 2MB）")
+    data = await _read_upload_limited(file, MAX_REF_IMPORT_BYTES, "题录文件过大（上限 2MB）")
     text = scholar.decode_reference_bytes(data)
     fmt, parsed = scholar.parse_references_import(text, origin="cnki")
     if not parsed:
@@ -1049,8 +1078,12 @@ def reorder_refs(
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
     auth.require_project_access(pid, user)
+    old_sel = [r["id"] for r in storage.list_references(pid, selected_only=True)]
     ids = [str(x) for x in payload.get("ids") or []]
-    return ok(storage.reorder_references(pid, ids))
+    res = storage.reorder_references(pid, ids)
+    new_sel = [r["id"] for r in res if r.get("selected")]
+    orchestrator.sync_citations_after_ref_change(pid, old_sel, new_sel)
+    return ok(res)
 
 
 @app.patch("/api/v1/references/{rid}")
@@ -1060,6 +1093,8 @@ def patch_ref(
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
     auth.require_reference_access(rid, user)
+    pid = storage.get_reference_project_id(rid)
+    old_sel = [r["id"] for r in storage.list_references(pid, selected_only=True)] if pid else []
     patch = body.model_dump(exclude_none=True)
     if "doi" in patch:
         patch["doi"] = scholar._norm_doi(patch["doi"])
@@ -1070,20 +1105,56 @@ def patch_ref(
     updated = storage.update_reference(rid, patch)
     if not updated:
         raise HTTPException(404, "文献不存在")
+    if pid and "selected" in patch:
+        new_sel = [r["id"] for r in storage.list_references(pid, selected_only=True)]
+        orchestrator.sync_citations_after_ref_change(pid, old_sel, new_sel)
     return ok(updated)
 
 
 @app.delete("/api/v1/references/{rid}")
 def delete_ref(rid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
     auth.require_reference_access(rid, user)
-    return ok({"deleted": storage.delete_reference(rid)})
+    pid = storage.get_reference_project_id(rid)
+    old_sel = [r["id"] for r in storage.list_references(pid, selected_only=True)] if pid else []
+    deleted = storage.delete_reference(rid)
+    if deleted and pid:
+        new_sel = [r["id"] for r in storage.list_references(pid, selected_only=True)]
+        orchestrator.sync_citations_after_ref_change(pid, old_sel, new_sel)
+    return ok({"deleted": deleted})
 
 
 # ================================================================== Outline & sections
 @app.post("/api/v1/projects/{pid}/outline/default")
-def default_outline(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
+def default_outline(
+    pid: str,
+    payload: dict[str, Any] = Body(default={}),
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
     auth.require_project_access(pid, user)
-    return ok(orchestrator.apply_default_outline(pid))
+    confirm = bool((payload or {}).get("confirm", False))
+    try:
+        return ok(orchestrator.apply_default_outline(pid, confirm=confirm))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/v1/projects/{pid}/outline/restore")
+def restore_outline(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
+    auth.require_project_access(pid, user)
+    return ok(orchestrator.restore_outline_backup(pid))
+
+
+@app.post("/api/v1/projects/{pid}/outline/orphans/restore")
+def restore_orphans(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
+    auth.require_project_access(pid, user)
+    return ok(orchestrator.restore_orphaned_sections(pid))
+
+
+@app.delete("/api/v1/projects/{pid}/outline/orphans")
+def clear_orphans(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
+    auth.require_project_access(pid, user)
+    storage.update_project_meta(pid, {"orphaned_sections": []})
+    return ok({"cleared": True})
 
 
 @app.put("/api/v1/projects/{pid}/outline")
@@ -1127,7 +1198,12 @@ def patch_section(
     patch = body.model_dump(exclude_none=True)
     if "content" in patch and "status" not in patch:
         patch["status"] = "done" if patch["content"].strip() else "pending"
-    return ok(storage.update_section(sid, patch, snapshot_reason="manual"))
+    updated = storage.update_section(sid, patch, snapshot_reason="manual")
+    if "content" in patch:
+        pid = storage.get_section_project_id(sid)
+        if pid:
+            storage.update_project_meta(pid, {"review_stale": True})
+    return ok(updated)
 
 
 @app.get("/api/v1/sections/{sid}/revisions")
@@ -1191,10 +1267,31 @@ async def upload_project_figure(
     m = re.search(r"\.(png|jpg|jpeg|webp)$", name, re.I)
     if not m:
         raise HTTPException(400, "仅支持上传 .png / .jpg / .jpeg / .webp 图片")
-    data = await file.read()
-    if len(data) > MAX_FIGURE_BYTES:
-        raise HTTPException(413, "图片文件过大（上限 10MB）")
-    ext = m.group(1).lower()
+    data = await _read_upload_limited(file, MAX_FIGURE_BYTES, "图片文件过大（上限 10MB）")
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(BytesIO(data)) as check_im:
+            real_fmt = (check_im.format or "").upper()
+            check_im.verify()
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise HTTPException(400, "文件内容不是有效的图片，请重新导出后上传") from exc
+
+    if real_fmt not in ("PNG", "JPEG", "WEBP"):
+        raise HTTPException(400, "仅支持真实的 PNG / JPEG / WebP 图片内容")
+
+    if real_fmt == "WEBP":
+        # Transcode WebP to PNG so python-docx and all Word/WPS viewers embed cleanly
+        with Image.open(BytesIO(data)) as src_im:
+            mode = "RGBA" if src_im.mode in ("RGBA", "LA", "P") else "RGB"
+            buf = BytesIO()
+            src_im.convert(mode).save(buf, format="PNG")
+            data = buf.getvalue()
+        ext = "png"
+    elif real_fmt == "JPEG":
+        ext = "jpg"
+    else:
+        ext = "png"
     stored = f"{storage.new_id()}.{ext}"
     owner = str(proj.get("user_id") or user.id)
     blob_store.save_bytes("figures", owner, pid, stored, data)
@@ -1404,23 +1501,36 @@ def export(
         raise HTTPException(400, "正文尚未生成，无法导出")
     fmt = str(payload.get("format") or "docx").lower()
     refs = storage.list_references(pid, selected_only=True)
-    tpl = payload.get("template")
-    if tpl:
-        storage.update_project(pid, {"school_template": str(tpl)})
-        proj = storage.get_project(pid) or proj
     owner = str(proj.get("user_id") or user.id)
+    req_tpl = str(payload.get("template") or "").strip()
+    available = templates.load_templates(user_id=owner)
+    if req_tpl and req_tpl not in available:
+        raise HTTPException(400, f"排版模板「{req_tpl}」不存在或已被删除，请重新选择")
+    effective_tpl_name = req_tpl or str(proj.get("school_template") or "通用")
+    # Only persist project template when user explicitly passes set_default=true
+    if req_tpl and payload.get("set_default"):
+        storage.update_project(pid, {"school_template": req_tpl})
+        proj = storage.get_project(pid) or proj
+
+    chk = consistency.check_consistency(proj, sections, refs)
     if fmt == "md":
         path = exporter.build_markdown(proj, sections, refs, user_id=owner)
+        missing_figs: list[str] = []
     elif fmt == "docx":
-        path = exporter.build_docx(proj, sections, refs, template_name=tpl, user_id=owner)
+        path = exporter.build_docx(proj, sections, refs, template_name=effective_tpl_name, user_id=owner)
+        missing_figs = list(getattr(exporter, "LAST_MISSING_FIGURES", []))
     else:
         raise HTTPException(400, "format 仅支持 docx / md")
     return ok({
         "format": fmt,
+        "template_used": effective_tpl_name,
         "size": path.stat().st_size,
         "download": f"/api/v1/projects/{pid}/export/download?format={fmt}",
         "chars": sum(consistency.count_chars(s.get("content") or "") for s in sections),
         "references": len(refs),
+        "can_export": bool(chk.get("can_export")),
+        "warnings": [i["detail"] for i in chk.get("issues", []) if i.get("severity") == "error"],
+        "missing_figures": missing_figs,
     })
 
 

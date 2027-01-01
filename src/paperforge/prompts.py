@@ -66,7 +66,7 @@ def project_context(project: dict[str, Any], material_budget: int = 2500) -> str
     degree = project.get("degree") or "本科"
     prof = DEGREE_PROFILES.get(degree, DEGREE_PROFILES["本科"])
     material = scrub_pii(summarize_material(project.get("material") or "", material_budget))
-    extra = docprofiles.format_doc_fields(project)
+    extra = docprofiles.format_doc_fields(project, for_llm=True)
     hint = docprofiles.writing_hint(project.get("doc_type"))
     school_note = _school_style_note(project)
     lines = [
@@ -258,15 +258,20 @@ def build_write_task_prompt(
 ) -> str:
     plan = plan_of(project)
     ids = {s["id"] for s in task_sections}
-    shown_refs = refs[:ref_limit]
     rec_set = set(recommended)
-    if shown_refs:
+    # Include top refs PLUS all recommended refs (even those ranked past index 40) with their real 1-based index
+    selected_indices: list[int] = list(range(1, min(len(refs), ref_limit) + 1))
+    for rno in recommended:
+        if 1 <= rno <= len(refs) and rno not in selected_indices:
+            selected_indices.append(rno)
+    selected_indices.sort()
+    if selected_indices:
         ref_txt = "\n".join(
-            compact_ref_line(r, i, with_abstract=(i in rec_set)) for i, r in enumerate(shown_refs, 1)
+            compact_ref_line(refs[i - 1], i, with_abstract=(i in rec_set)) for i in selected_indices
         )
         rec_txt = "、".join(f"[{n}]" for n in recommended) if recommended else "（自行判断）"
         cite_rule = (
-            f"引用用方括号编号，如 [3] 或 [2,5]，编号只能取 1-{len(shown_refs)}；"
+            f"引用用方括号编号，如 [3] 或 [2,5]，编号只能取已列出的真实文献编号（1-{len(refs)}）；"
             f"优先使用与本部分最相关的文献：{rec_txt}；引用须与文献内容相符，不得张冠李戴。"
         )
     else:
@@ -445,11 +450,16 @@ def build_abstract_prompt(project: dict[str, Any], sections: list[dict[str, Any]
         body = body[:11000] + "\n……\n" + body[-5000:]
     owner = str(project.get("user_id") or "local")
     tpl = templates.get_template(project.get("school_template"), user_id=owner)
-    len_hint = (
-        f"中文摘要严格控制在 {int(tpl['abstract_max_chars'])} 字以内；"
-        if tpl.get("school_name") == "贵州师范大学" and tpl.get("abstract_max_chars")
-        else ""
-    )
+    max_abs = int(tpl["abstract_max_chars"]) if (tpl.get("school_name") == "贵州师范大学" and tpl.get("abstract_max_chars")) else None
+    len_hint = f"中文摘要严格控制在 {max_abs} 字以内；" if max_abs else ""
+    schema = {
+        **ABSTRACT_SCHEMA,
+        "abstract_zh": (
+            f"中文摘要（严格不超过 {max_abs} 字，含目的、方法、发现、结论）"
+            if max_abs
+            else ABSTRACT_SCHEMA["abstract_zh"]
+        ),
+    }
     return f"""请为下面的文稿撰写中英文摘要与关键词。
 
 【题目】{project.get('title', '')}
@@ -463,7 +473,7 @@ def build_abstract_prompt(project: dict[str, Any], sections: list[dict[str, Any]
 关键词 3-5 个，使用术语表中的规范写法。英文摘要须与中文摘要内容一致。
 
 【输出】严格输出一个 JSON 对象（不要 Markdown 代码块）：
-{json.dumps(ABSTRACT_SCHEMA, ensure_ascii=False, indent=1)}
+{json.dumps(schema, ensure_ascii=False, indent=1)}
 """
 
 

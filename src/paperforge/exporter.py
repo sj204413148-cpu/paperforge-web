@@ -15,6 +15,7 @@ Guizhou Normal University (GZNU) undergraduate thesis format:
 from __future__ import annotations
 
 import datetime as _dt
+from io import BytesIO
 import re
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from docx import Document
 from docx.enum.section import WD_SECTION
 from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_LINE_SPACING
+from docx.image.exceptions import UnrecognizedImageError
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
@@ -521,8 +523,52 @@ def _add_equation_block(doc, formula: str, eq_no: str, tpl: dict[str, Any]) -> N
         _set_run_font(p_r.add_run(f"({eq_no})"), tpl["body_font"], tpl["en_font"], float(tpl["size"]))
 
 
+LAST_MISSING_FIGURES: list[str] = []
+
+
+def _split_md_table_row(line: str) -> list[str]:
+    """Split a markdown table row respecting escaped pipes (\\|)."""
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith(r"\|"):
+        s = s[:-1]
+    cells: list[str] = []
+    buf: list[str] = []
+    i = 0
+    while i < len(s):
+        if s[i] == "\\" and i + 1 < len(s) and s[i + 1] == "|":
+            buf.append("|")
+            i += 2
+        elif s[i] == "|":
+            cells.append("".join(buf).strip())
+            buf.clear()
+            i += 1
+        else:
+            buf.append(s[i])
+            i += 1
+    cells.append("".join(buf).strip())
+    return cells
+
+
+def _join_wrapped_lines(block: str) -> str:
+    """Join wrapped lines while inserting a space between adjacent ASCII words/punctuation."""
+    parts = [ln.strip() for ln in (block or "").splitlines() if ln.strip()]
+    if not parts:
+        return ""
+    out = parts[0]
+    for nxt in parts[1:]:
+        if out and nxt and out[-1].isascii() and nxt[0].isascii() and out[-1].isalnum() and nxt[0].isalnum():
+            out += " " + nxt
+        elif out and nxt and out[-1] in ",.;:!?)" and nxt[0].isascii():
+            out += " " + nxt
+        else:
+            out += nxt
+    return out.strip()
+
+
 def _parse_md_table(lines: list[str]) -> tuple[list[str], list[list[str]]] | None:
-    rows = [[c.strip() for c in l.strip().strip("|").split("|")] for l in lines if l.strip()]
+    rows = [_split_md_table_row(l) for l in lines if l.strip()]
     if len(rows) < 2:
         return None
     header, body = rows[0], rows[1:]
@@ -870,9 +916,9 @@ def _add_toc(doc, tpl: dict[str, Any], add_page_break: bool = False,
     preview_entries: list[tuple[int, str, str]] = []
     if is_gznu:
         if abstract and abstract.get("abstract_zh"):
-            preview_entries.append((1, "摘要", "III"))
+            preview_entries.append((1, "摘要", ""))
         if abstract and abstract.get("abstract_en"):
-            preview_entries.append((1, "Abstract", "IV"))
+            preview_entries.append((1, "Abstract", ""))
         for s in sections or []:
             lvl = max(1, min(3, int(s.get("level") or 1)))
             preview_entries.append((lvl, str(s.get("heading") or "").strip(), ""))
@@ -1250,6 +1296,7 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
     chap_num = 0
     fig_idx = 0
     eq_idx = 0
+    LAST_MISSING_FIGURES.clear()
 
     for s in sections:
         content = (s.get("content") or "").strip()
@@ -1296,7 +1343,36 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                     ip.paragraph_format.space_before = Pt(0 if is_gznu else 6)
                     ip.paragraph_format.space_after = Pt(0 if is_gznu else 2)
                     ip.paragraph_format.keep_with_next = True
-                    ip.add_run().add_picture(str(img_path), width=Cm(14.8))
+                    embedded_ok = False
+                    try:
+                        if img_path.suffix.lower() == ".webp":
+                            raise UnrecognizedImageError("webp requires PNG transcode")
+                        ip.add_run().add_picture(str(img_path), width=Cm(14.8))
+                        embedded_ok = True
+                    except (UnrecognizedImageError, OSError, ValueError):
+                        try:
+                            from PIL import Image
+
+                            with Image.open(img_path) as im:
+                                mode = "RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB"
+                                converted = im.convert(mode)
+                                buf = BytesIO()
+                                converted.save(buf, format="PNG")
+                                buf.seek(0)
+                            ip.add_run().add_picture(buf, width=Cm(14.8))
+                            embedded_ok = True
+                        except Exception:
+                            embedded_ok = False
+                    if not embedded_ok:
+                        LAST_MISSING_FIGURES.append(img_caption or img_target)
+                        _set_run_font(
+                            ip.add_run(f"【图片无法嵌入：{img_caption or img_target}】"),
+                            cap_font,
+                            tpl["en_font"],
+                            cap_size,
+                            False,
+                        )
+                        continue
                     if img_caption:
                         if not re.match(r"^图\s*\d", img_caption):
                             prefix = f"图 {chap_num}-{fig_idx} " if chap_num > 0 else f"图 {fig_idx} "
@@ -1308,6 +1384,13 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                         cp.paragraph_format.space_before = Pt(0 if is_gznu else 2)
                         cp.paragraph_format.space_after = Pt(0 if is_gznu else 6)
                         _set_run_font(cp.add_run(img_caption), cap_font, tpl["en_font"], cap_size, False)
+                    continue
+                else:
+                    LAST_MISSING_FIGURES.append(img_caption or img_target)
+                    mp = doc.add_paragraph()
+                    mp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    mp.paragraph_format.first_line_indent = Pt(0)
+                    _set_run_font(mp.add_run(f"【图片缺失：{img_caption or img_target}】"), cap_font, tpl["en_font"], cap_size, False)
                     continue
 
             # Equation block: $$formula$$ (4-1) — supports multi-line & auto numbering
@@ -1328,7 +1411,7 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                     continue
 
             # Caption / table note / body paragraph
-            text = re.sub(r"\s*\n\s*", "", b_strip).strip()
+            text = _join_wrapped_lines(b_strip)
             if re.match(r"^(表|图)\s*\d+[\-\.]?\d*\s+\S", text) and len(text) < 70:
                 cp = doc.add_paragraph()
                 cp.alignment = WD_ALIGN_PARAGRAPH.CENTER

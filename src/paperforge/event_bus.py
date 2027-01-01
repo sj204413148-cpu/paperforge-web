@@ -14,19 +14,32 @@ log = logging.getLogger(__name__)
 
 TERMINAL_EVENTS = {"job_done", "job_error", "job_cancelled"}
 TERMINAL_STATUSES = {"done", "error", "cancelled"}
+_MAX_COND_CACHE = 1000
 
 
 class JobEventBus:
     def __init__(self) -> None:
         self._conds: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Condition]] = {}
         self._cancel_flags: set[str] = set()
+        self._redis_clients: dict[int, tuple[asyncio.AbstractEventLoop, str, Any]] = {}
 
     def reset_local(self) -> None:
         self._conds.clear()
         self._cancel_flags.clear()
+        self._redis_clients.clear()
+
+    def _prune_stale_conds(self) -> None:
+        dead_keys = [k for k, (lp, _c) in self._conds.items() if lp.is_closed()]
+        for k in dead_keys:
+            self._conds.pop(k, None)
+        if len(self._conds) > _MAX_COND_CACHE:
+            overflow = len(self._conds) - _MAX_COND_CACHE
+            for k in list(self._conds.keys())[:overflow]:
+                self._conds.pop(k, None)
 
     def _get_cond(self, job_id: str) -> asyncio.Condition:
         loop = asyncio.get_running_loop()
+        self._prune_stale_conds()
         entry = self._conds.get(job_id)
         if entry is None or entry[0] is not loop:
             cond = asyncio.Condition()
@@ -34,25 +47,43 @@ class JobEventBus:
             return cond
         return entry[1]
 
+    def _get_redis_client(self, redis_url: str) -> Any:
+        import redis.asyncio as aioredis
+
+        loop = asyncio.get_running_loop()
+        key = id(loop)
+        entry = self._redis_clients.get(key)
+        if entry is not None and entry[0] is loop and not loop.is_closed() and entry[1] == redis_url:
+            return entry[2]
+        # Clean closed loops
+        for lk, (lp, _u, _c) in list(self._redis_clients.items()):
+            if lp.is_closed():
+                self._redis_clients.pop(lk, None)
+        client = aioredis.from_url(redis_url, decode_responses=True, socket_timeout=2.0)
+        self._redis_clients[key] = (loop, redis_url, client)
+        return client
+
     async def publish(self, job_id: str, event_name: str, **data: Any) -> dict[str, Any]:
         ev = storage.append_job_event(job_id, event_name, data)
         # Notify any in-process SSE listener
-        cond = self._get_cond(job_id)
-        async with cond:
-            cond.notify_all()
-        # Fan out across containers via Redis Pub/Sub if configured
+        entry = self._conds.get(job_id)
+        loop = asyncio.get_running_loop()
+        if entry is not None and entry[0] is loop:
+            async with entry[1]:
+                entry[1].notify_all()
+        if event_name in TERMINAL_EVENTS:
+            self._conds.pop(job_id, None)
+            self._cancel_flags.discard(job_id)
+
+        # Fan out across containers via pooled Redis Pub/Sub client if configured
         redis_url = get_redis_url()
         if redis_url:
             try:
-                import redis.asyncio as aioredis
-
-                r = aioredis.from_url(redis_url, decode_responses=True, socket_timeout=2.0)
-                try:
-                    await r.publish(f"pf:job:{job_id}", json.dumps(ev, ensure_ascii=False, default=str))
-                finally:
-                    await r.aclose()
+                r = self._get_redis_client(redis_url)
+                await r.publish(f"pf:job:{job_id}", json.dumps(ev, ensure_ascii=False, default=str))
             except Exception as exc:
                 log.debug("Redis publish failed for job %s: %s", job_id, exc)
+                self._redis_clients.pop(id(loop), None)
         return ev
 
     async def request_cancel(self, job_id: str) -> bool:
@@ -61,15 +92,11 @@ class JobEventBus:
         redis_url = get_redis_url()
         if redis_url:
             try:
-                import redis.asyncio as aioredis
-
-                r = aioredis.from_url(redis_url, decode_responses=True, socket_timeout=2.0)
-                try:
-                    await r.setex(f"pf:cancel:{job_id}", 3600, "1")
-                finally:
-                    await r.aclose()
+                r = self._get_redis_client(redis_url)
+                await r.setex(f"pf:cancel:{job_id}", 3600, "1")
             except Exception as exc:
                 log.debug("Redis cancel flag failed for job %s: %s", job_id, exc)
+                self._redis_clients.pop(id(asyncio.get_running_loop()), None)
         return marked
 
     def is_cancel_requested(self, job_id: str) -> bool:
@@ -123,13 +150,20 @@ class JobEventBus:
 
                 job = storage.get_job(job_id)
                 if not job or job.get("status") in TERMINAL_STATUSES:
-                    # Drain one final time in case an event committed concurrently
-                    tail = storage.list_job_events(job_id, after_seq=cursor)
-                    for ev in tail:
-                        seq = int(ev.get("seq", cursor + 1))
-                        if seq > cursor:
-                            cursor = seq
-                            yield ev
+                    # Loop-drain all remaining pages so long jobs (>1000 events) never lose terminal events
+                    while True:
+                        tail = storage.list_job_events(job_id, after_seq=cursor, limit=500)
+                        if not tail:
+                            break
+                        advanced = False
+                        for ev in tail:
+                            seq = int(ev.get("seq", cursor + 1))
+                            if seq > cursor:
+                                cursor = seq
+                                advanced = True
+                                yield ev
+                        if not advanced or len(tail) < 500:
+                            break
                     return
 
                 if pubsub is not None:

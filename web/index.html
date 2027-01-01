@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>文枢 · 多智能体协同科研写作工作台</title>
-  <link rel="stylesheet" href="/css/app.css?v=2.5.0" />
+  <link rel="stylesheet" href="/css/app.css?v=2.5.1" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -539,8 +539,16 @@
             <div class="outline-toolbar">
               <strong style="font-size:13px">章节大纲编辑器</strong>
               <div class="btn-group">
+                <button id="btnRestoreOutline" class="btn btn-ghost btn-xs hidden" type="button">↩ 撤销上次大纲替换</button>
                 <button id="btnAddOutlineRow" class="btn btn-ghost btn-xs">+ 添加章节</button>
                 <button id="btnSaveOutline" class="btn btn-primary btn-xs">💾 保存大纲</button>
+              </div>
+            </div>
+            <div id="orphanedBanner" class="sub-card hidden" style="margin:8px 0;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+              <span id="orphanedText" style="font-size:12.5px"></span>
+              <div class="btn-group">
+                <button id="btnRestoreOrphans" class="btn btn-primary btn-xs" type="button">恢复旧章节</button>
+                <button id="btnClearOrphans" class="btn btn-ghost btn-xs" type="button">已知悉清除</button>
               </div>
             </div>
             <div id="outlineEditor" class="outline-editor"></div>
@@ -884,6 +892,7 @@
           <label class="checkbox-lbl"><input id="cfgSrcOa" type="checkbox" /> 启用 OpenAlex <span class="muted">（免费·中英文全，推荐）</span></label>
           <label class="checkbox-lbl"><input id="cfgSrcCr" type="checkbox" /> 启用 Crossref <span class="muted">（免费·权威 DOI，推荐）</span></label>
           <label class="checkbox-lbl"><input id="cfgSrcS2" type="checkbox" /> 启用 Semantic Scholar <span class="muted">（可选·计算机/英文，建议配 Key）</span></label>
+          <label class="checkbox-lbl"><input id="cfgClearS2Key" type="checkbox" /> 清除已保存的 Semantic Scholar Key</label>
         </div>
         <div class="muted" style="font-size:11.5px;margin-top:8px">💡 写中文论文如需知网最新期刊，可在「2. 真实文献」一键直达知网检索，并将导出的 RefWorks / NoteExpress / EndNote / RIS / BibTeX / GB/T 7714 题录粘贴或上传导入。</div>
       </div>
@@ -1293,8 +1302,8 @@
   </div>
 
   <div id="toast" class="toast"></div>
-  <script src="/js/utils.js?v=2.5.0"></script>
-  <script src="/js/app.js?v=2.5.0"></script>
-  <script src="/js/motion.js?v=2.5.0"></script>
+  <script src="/js/utils.js?v=2.5.1"></script>
+  <script src="/js/app.js?v=2.5.1"></script>
+  <script src="/js/motion.js?v=2.5.1"></script>
 </body>
 </html>

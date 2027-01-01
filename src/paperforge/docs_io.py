@@ -19,8 +19,12 @@ def scrub_pii(text: str) -> str:
     t = re.sub(r"(?<!\d)1[3-9]\d{9}(?!\d)", "[电话]", t)
     # 18-char Chinese ID numbers
     t = re.sub(r"(?<!\d)\d{17}[\dXx](?!\d)", "[证件号]", t)
-    # 10-14 digit student/employee IDs
-    t = re.sub(r"(?<!\d)\d{10,14}(?!\d)", "[学号]", t)
+    # Labeled student/employee IDs (avoid masking 13-digit ISBNs or millisecond timestamps)
+    t = re.sub(
+        r"((?:学\s*号|工\s*号|考\s*号|准考证号|学生编号)\s*[:：]?\s*)\d{6,16}",
+        r"\1[学号]",
+        t,
+    )
     # Email addresses
     t = re.sub(r"[\w.\-+]+@[\w.\-]+\.\w{2,}", "[邮箱]", t)
     # Explicit labeled header fields
@@ -35,14 +39,24 @@ def scrub_pii(text: str) -> str:
 
 def read_docx(path: Path) -> str:
     from docx import Document
+    from docx.oxml.ns import qn
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
 
     doc = Document(str(path))
-    parts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
-    for table in doc.tables:
-        for row in table.rows:
-            cells = [c.text.strip() for c in row.cells if c.text.strip()]
-            if cells:
-                parts.append(" | ".join(cells))
+    parts: list[str] = []
+    # Walk body elements in original document order so tables stay in their true chapter position
+    for child in doc.element.body.iterchildren():
+        if child.tag == qn("w:p"):
+            txt = Paragraph(child, doc).text.strip()
+            if txt:
+                parts.append(txt)
+        elif child.tag == qn("w:tbl"):
+            table = Table(child, doc)
+            for row in table.rows:
+                cells = [re.sub(r"\s+", " ", c.text).strip() for c in row.cells]
+                if any(cells):
+                    parts.append(" | ".join(cells))
     return clean_whitespace("\n".join(parts))
 
 

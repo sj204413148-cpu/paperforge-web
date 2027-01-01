@@ -31,25 +31,85 @@ def _term_pattern(term: str) -> re.Pattern[str]:
     return re.compile(re.escape(term))
 
 
+_BRACKET_RE = re.compile(r"\[(\d+(?:\s*[,，\-–]\s*\d+)*)\]")
+_PROTECTED_SPAN_RE = re.compile(
+    r"```.*?```|`[^`\n]+`|\$\$.*?\$\$|\$[^\$\n]{1,160}?\$",
+    re.S,
+)
+_MATH_INTERVAL_CTX_RE = re.compile(
+    r"(?:区间|归一化|范围|取值|属于|落入|映射|缩放|位于|处于|限定|定义域|值域|闭区间|∈|\bin)(?:在|到|为|是|于|内)?\s*$"
+)
+
+
+def _protected_ranges(text: str) -> list[tuple[int, int]]:
+    return [m.span() for m in _PROTECTED_SPAN_RE.finditer(text or "")]
+
+
+def _is_in_ranges(pos: int, ranges: list[tuple[int, int]]) -> bool:
+    for a, b in ranges:
+        if a <= pos < b:
+            return True
+    return False
+
+
+def _is_likely_non_citation(text: str, match: re.Match[str], ranges: list[tuple[int, int]]) -> bool:
+    """Protect code blocks, inline code, LaTeX math, array subscripts like A[0], and intervals like [0, 1] / [1, 100]."""
+    start = match.start()
+    if _is_in_ranges(start, ranges):
+        return True
+    raw = match.group(1)
+    parts = [p.strip() for p in re.split(r"[,，]", raw) if p.strip()]
+    if not parts:
+        return True
+    # Any zero entry indicates array subscript [0] or mathematical interval [0, 1]
+    if any(p.isdigit() and int(p) == 0 for p in parts):
+        return True
+    # Subscript immediately following identifier: A[1], arr[2], x[0]
+    if start > 0 and re.match(r"[A-Za-z0-9_]", text[start - 1]):
+        # Only treat ASCII-identifier[n] as subscript (Chinese text before [1] is a real citation)
+        before_char = text[start - 1]
+        if before_char.isascii() and before_char.isalnum() or before_char == "_":
+            return True
+    # Mathematical interval wording before a 2-number comma range like "归一化到 [1, 100]"
+    if len(parts) == 2 and all(p.isdigit() for p in parts):
+        ctx = text[max(0, start - 16) : start].strip()
+        if _MATH_INTERVAL_CTX_RE.search(ctx):
+            return True
+    return False
+
+
+def _expand_citation_group(raw: str) -> tuple[list[int], bool]:
+    """Expand '1, 3-5' -> ([1, 3, 4, 5], ok). ok=False when a range cannot be safely expanded."""
+    nums: list[int] = []
+    for part in [p.strip() for p in re.split(r"[,，]", raw) if p.strip()]:
+        rng = re.split(r"[\-–]", part)
+        if len(rng) == 2 and rng[0].strip().isdigit() and rng[1].strip().isdigit():
+            a, b = int(rng[0].strip()), int(rng[1].strip())
+            if 1 <= a <= b <= 999 and (b - a) <= 200:
+                nums.extend(range(a, b + 1))
+            else:
+                return ([], False)
+        elif part.isdigit() and int(part) >= 1:
+            nums.append(int(part))
+        else:
+            return ([], False)
+    return (nums, True)
+
+
 def extract_citations(text: str) -> list[int]:
     """Extract citation numbers from [1], [1,2], [1-3], [1, 3-5] in order of appearance.
 
-    Ignores mathematical intervals starting with 0 such as [0, 1] or [0, 100].
+    Ignores code spans, formulas, array subscripts (A[0]), and intervals ([0, 1], [1, 100]).
     """
+    src = text or ""
+    ranges = _protected_ranges(src)
     nums: list[int] = []
-    for grp in re.findall(r"\[(\d+(?:\s*[,，\-–]\s*\d+)*)\]", text or ""):
-        parts = [p.strip() for p in re.split(r"[,，]", grp) if p.strip()]
-        # Skip intervals like [0, 1] or [0, 100]
-        if any(p.isdigit() and int(p) == 0 for p in parts):
+    for m in _BRACKET_RE.finditer(src):
+        if _is_likely_non_citation(src, m, ranges):
             continue
-        for part in parts:
-            rng = re.split(r"[\-–]", part)
-            if len(rng) == 2 and rng[0].strip().isdigit() and rng[1].strip().isdigit():
-                a, b = int(rng[0].strip()), int(rng[1].strip())
-                if 1 <= a <= b <= 999 and (b - a) <= 30:
-                    nums.extend(range(a, b + 1))
-            elif part.isdigit() and int(part) >= 1:
-                nums.append(int(part))
+        expanded, ok = _expand_citation_group(m.group(1))
+        if ok:
+            nums.extend(expanded)
     return nums
 
 
@@ -99,25 +159,41 @@ def check_consistency(
                     "fix": f"将「{variant}」统一替换为「{canon}」",
                 })
 
-    # 2. Cross-section duplicate paragraphs & repeated sentences
-    seen_para: dict[str, str] = {}
+    # 2. Cross-section duplicate paragraphs (prefilter by opening 30 chars, verify full-paragraph bigram Jaccard)
+    def _bigrams(s: str) -> set[str]:
+        return {s[i : i + 2] for i in range(len(s) - 1)} if len(s) >= 2 else ({s} if s else set())
+
+    para_records: list[tuple[str, str, set[str]]] = []
     sent_locs: dict[str, list[str]] = {}
     for s in sections:
         content = s.get("content") or ""
         for para in re.split(r"\n\s*\n", content):
-            key = re.sub(r"[\s，。；、！？,.!?]", "", para)[:45]
-            if len(key) >= 25:
-                if key in seen_para and seen_para[key] != s["heading"]:
+            norm_p = re.sub(r"[\s，。；、！？,.!?]", "", para)
+            if len(norm_p) >= 28:
+                bg = _bigrams(norm_p)
+                prefix = norm_p[:30]
+                dup_from: str | None = None
+                for prev_h, prev_norm, prev_bg in para_records:
+                    if prev_h == s["heading"]:
+                        continue
+                    if prev_norm[:30] != prefix and not (norm_p in prev_norm or prev_norm in norm_p):
+                        continue
+                    union = len(bg | prev_bg)
+                    jac = (len(bg & prev_bg) / union) if union else 0.0
+                    if jac >= 0.65 or (norm_p == prev_norm):
+                        dup_from = prev_h
+                        break
+                if dup_from:
                     issues.append({
                         "type": "重复",
                         "severity": "error",
                         "section": s["heading"],
-                        "sections": [seen_para[key], s["heading"]],
-                        "detail": f"与「{seen_para[key]}」存在高度重复段落",
+                        "sections": [dup_from, s["heading"]],
+                        "detail": f"与「{dup_from}」存在高度重复段落",
                         "fix": "删去重复表述，改为承接引用或补充本节独有论证",
                     })
                 else:
-                    seen_para[key] = s["heading"]
+                    para_records.append((s["heading"], norm_p, bg))
 
         for sent in re.split(r"(?<=[。！？])", content):
             norm = re.sub(r"\s+", "", sent)
@@ -145,6 +221,15 @@ def check_consistency(
     valid_cited = sorted(c for c in cited_set if 1 <= c <= ref_count)
     uncited = [i for i in range(1, ref_count + 1) if i not in cited_set]
 
+    if "[失效引用]" in full_body:
+        issues.append({
+            "type": "引用",
+            "severity": "error",
+            "section": "",
+            "sections": [],
+            "detail": "正文包含 [失效引用] 标记（对应参考文献已被删除或取消勾选）",
+            "fix": "请逐处核对并补充或删除已失效的引用表述",
+        })
     if bad_cites:
         issues.append({
             "type": "引用",
@@ -278,9 +363,31 @@ def check_consistency(
 
 
 def fix_terms_in_text(text: str, glossary: list[dict[str, Any]]) -> tuple[str, int]:
-    """Replace glossary variants with canonical terms safely (longest variant first)."""
+    """Replace glossary variants with canonical terms safely and idempotently.
+
+    Canonical terms are protected with placeholders before replacing variants so running
+    multiple times never produces doubled prefixes like '智能智能推荐系统'.
+    """
     if not text or not glossary:
         return text, 0
+
+    canon_terms = sorted(
+        {str(e.get("canonical") or "").strip() for e in glossary if str(e.get("canonical") or "").strip()},
+        key=len,
+        reverse=True,
+    )
+    placeholders: dict[str, str] = {}
+    protected = text
+    for idx, canon in enumerate(canon_terms):
+        pat = _term_pattern(canon)
+
+        def _hold(m: re.Match[str], _idx: int = idx) -> str:
+            tok = f"\x00CT{_idx}_{len(placeholders)}\x00"
+            placeholders[tok] = m.group(0)
+            return tok
+
+        protected = pat.sub(_hold, protected)
+
     # Flatten & sort longest variant first to avoid partial shadowing
     pairs: list[tuple[str, str]] = []
     for entry in glossary:
@@ -290,13 +397,15 @@ def fix_terms_in_text(text: str, glossary: list[dict[str, Any]]) -> tuple[str, i
                 pairs.append((v, canon))
     pairs.sort(key=lambda kv: -len(kv[0]))
 
-    updated = text
     total_repl = 0
     for variant, canon in pairs:
         pat = _term_pattern(variant)
-        updated, n = pat.subn(canon, updated)
+        protected, n = pat.subn(canon, protected)
         total_repl += n
-    return updated, total_repl
+
+    for tok, orig in placeholders.items():
+        protected = protected.replace(tok, orig)
+    return protected, total_repl
 
 
 def fix_terms(project_id: str) -> dict[str, Any]:
@@ -326,26 +435,22 @@ def fix_terms(project_id: str) -> dict[str, Any]:
 
 
 def strip_bad_citations(text: str, ref_count: int) -> str:
-    """Remove out-of-range citation markers while keeping valid ones intact."""
+    """Remove out-of-range citation numbers while keeping valid ones & non-citations intact."""
     if not text:
         return text
+    ranges = _protected_ranges(text)
 
     def _repl(match: re.Match[str]) -> str:
-        raw = match.group(1)
-        kept: list[str] = []
-        for part in re.split(r"[,，]", raw):
-            p = part.strip()
-            if p.isdigit() and 1 <= int(p) <= ref_count:
-                kept.append(p)
-            else:
-                rng = re.split(r"[\-–]", p)
-                if len(rng) == 2 and rng[0].strip().isdigit() and rng[1].strip().isdigit():
-                    a, b = int(rng[0].strip()), int(rng[1].strip())
-                    if 1 <= a <= b <= ref_count:
-                        kept.append(f"{a}-{b}")
-        return f"[{','.join(kept)}]" if kept else ""
+        if _is_likely_non_citation(text, match, ranges):
+            return match.group(0)
+        expanded, ok = _expand_citation_group(match.group(1))
+        if not ok:
+            return match.group(0)
+        kept = [n for n in expanded if 1 <= n <= ref_count]
+        packed = compress_citation_numbers(kept)
+        return f"[{packed}]" if packed else ""
 
-    return re.sub(r"\[(\d+(?:\s*[,，\-–]\s*\d+)*)\]", _repl, text)
+    return _BRACKET_RE.sub(_repl, text)
 
 
 def compress_citation_numbers(nums: list[int]) -> str:
@@ -365,17 +470,37 @@ def compress_citation_numbers(nums: list[int]) -> str:
     return ",".join(parts)
 
 
-def remap_citations(text: str, mapping: dict[int, int]) -> str:
-    """Rewrite citation markers using an old->new number mapping; unknown numbers are dropped."""
+def remap_citations(
+    text: str,
+    mapping: dict[int, int],
+    *,
+    removed_marker: str = "",
+) -> str:
+    """Rewrite citation markers using an old->new number mapping while protecting non-citations.
+
+    When removed_marker is provided (e.g. '[失效引用]'), references whose target was removed
+    are flagged instead of silently disappearing or shifting to a different paper.
+    """
     if not text:
         return text
+    ranges = _protected_ranges(text)
 
     def _repl(match: re.Match[str]) -> str:
-        new_nums = [mapping[n] for n in extract_citations(match.group(0)) if n in mapping]
+        if _is_likely_non_citation(text, match, ranges):
+            return match.group(0)
+        expanded, ok = _expand_citation_group(match.group(1))
+        if not ok:
+            return match.group(0)
+        new_nums = [mapping[n] for n in expanded if n in mapping]
+        had_removed = any(n not in mapping for n in expanded)
         packed = compress_citation_numbers(new_nums)
-        return f"[{packed}]" if packed else ""
+        if packed and had_removed and removed_marker:
+            return f"[{packed}]{removed_marker}"
+        if packed:
+            return f"[{packed}]"
+        return removed_marker if had_removed else ""
 
-    return re.sub(r"\[(\d+(?:\s*[,，\-–]\s*\d+)*)\]", _repl, text)
+    return _BRACKET_RE.sub(_repl, text)
 
 
 def first_appearance_order(texts: list[str], ref_count: int) -> list[int]:

@@ -25,7 +25,4 @@ USER paperforge
 
 EXPOSE 8848
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8848/api/v1/health || exit 1
-
 CMD ["sh", "-c", "alembic upgrade head && uvicorn paperforge.api:app --host 0.0.0.0 --port 8848 --workers 2 --proxy-headers --forwarded-allow-ips='*'"]

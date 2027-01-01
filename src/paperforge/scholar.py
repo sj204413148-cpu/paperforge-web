@@ -15,16 +15,16 @@ import httpx
 from .config import load_config
 
 
-def _mailto(cfg: dict[str, Any]) -> str:
-    return (
-        str(cfg.get("openalex_mailto") or "").strip()
-        or str(cfg.get("crossref_mailto") or "").strip()
-        or "paperforge@example.com"
-    )
+def _mailto(cfg: dict[str, Any], source: str = "openalex") -> str:
+    if source == "crossref":
+        return str(cfg.get("crossref_mailto") or "").strip() or "paperforge@example.com"
+    if source == "openalex":
+        return str(cfg.get("openalex_mailto") or "").strip() or "paperforge@example.com"
+    return "paperforge@example.com"
 
 
-def _headers(cfg: dict[str, Any]) -> dict[str, str]:
-    return {"User-Agent": f"PaperForge/2.0 (academic writing assistant; mailto:{_mailto(cfg)})"}
+def _headers(cfg: dict[str, Any], source: str = "openalex") -> dict[str, str]:
+    return {"User-Agent": f"PaperForge/2.5 (academic writing assistant; mailto:{_mailto(cfg, source)})"}
 
 
 def _clean(s: str | None) -> str:
@@ -155,8 +155,8 @@ async def search_crossref(
     params: dict[str, Any] = {
         "query.bibliographic": query,
         "rows": min(max(limit, 1), 50),
-        "select": "DOI,title,author,container-title,issued,volume,issue,page,abstract,type",
-        "mailto": _mailto(cfg),
+        "select": "DOI,title,author,container-title,issued,volume,issue,page,abstract,type,is-referenced-by-count",
+        "mailto": _mailto(cfg, "crossref"),
     }
     cf: list[str] = []
     if year_from:
@@ -214,7 +214,7 @@ async def search_crossref(
             "abstract": _clean(it.get("abstract"))[:1200],
             "lang": "zh" if is_zh else "en",
             "kind": _kind_from_type(it.get("type")),
-            "cites": 0,
+            "cites": int(it["is-referenced-by-count"]) if it.get("is-referenced-by-count") is not None else None,
             "origin": "crossref",
         })
     return out
@@ -325,11 +325,22 @@ def _query_tokens(query: str) -> list[str]:
 
 def rank_by_relevance(items: list[dict[str, Any]], query: str, limit: int = 30) -> list[dict[str, Any]]:
     tokens = _query_tokens(query)
+    q_norm = _norm_title_key(query)
+    q_doi = _norm_doi(query).lower()
 
     def _score(r: dict[str, Any]) -> float:
         title = (r.get("title") or "").lower()
+        t_norm = _norm_title_key(title)
+        r_doi = str(r.get("doi") or "").strip().lower()
         abstract = (r.get("abstract") or "").lower()
         s = 0.0
+        # Strongly boost exact DOI or exact title match so surveys never outrank the original paper
+        if q_doi and r_doi == q_doi:
+            s += 100.0
+        if q_norm and t_norm == q_norm:
+            s += 50.0
+        elif q_norm and len(q_norm) >= 12 and t_norm.startswith(q_norm):
+            s += 12.0
         for tok in tokens:
             if tok in title:
                 s += 3.0 if len(tok) >= 3 else 1.5
@@ -341,13 +352,15 @@ def rank_by_relevance(items: list[dict[str, Any]], query: str, limit: int = 30) 
             s += 0.5
         if r.get("volume") or r.get("pages"):
             s += 0.4
-        s += min(int(r.get("cites") or 0), 500) / 200.0
+        cites_val = r.get("cites")
+        if cites_val is not None:
+            s += min(int(cites_val or 0), 500) / 200.0
         return -s
 
     return sorted(items, key=_score)[:limit]
 
 
-async def search_all(
+async def search_all_with_meta(
     query: str,
     *,
     limit: int = 25,
@@ -355,41 +368,48 @@ async def search_all(
     year_from: int | None = None,
     year_to: int | None = None,
     kind: str | None = None,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     cfg = load_config()
     srcs = cfg.get("sources_enabled") or {}
     lang_filter = lang if lang in ("zh", "en") else None
     per_source = min(max(limit, 15), 40)
+    source_names: list[str] = []
+    source_status: dict[str, dict[str, Any]] = {}
 
     async with httpx.AsyncClient(timeout=25.0, headers=_headers(cfg), follow_redirects=True) as client:
         tasks = []
         if srcs.get("openalex", True):
+            source_names.append("openalex")
             tasks.append(search_openalex(
                 query, limit=per_source, lang=lang_filter,
                 year_from=year_from, year_to=year_to, kind=kind, client=client,
             ))
         if srcs.get("crossref", True):
+            source_names.append("crossref")
             tasks.append(search_crossref(
                 query, limit=per_source,
                 year_from=year_from, year_to=year_to, kind=kind, client=client,
             ))
         if srcs.get("semantic", False):
+            source_names.append("semantic")
             tasks.append(search_semantic(
                 query, limit=per_source,
                 year_from=year_from, year_to=year_to, client=client,
             ))
         if not tasks:
-            return []
+            return {"items": [], "sources": {}}
         batches = await asyncio.gather(*tasks, return_exceptions=True)
 
     merged: list[dict[str, Any]] = []
-    for batch in batches:
-        if isinstance(batch, list):
+    for name, batch in zip(source_names, batches):
+        if isinstance(batch, Exception):
+            source_status[name] = {"status": "error", "count": 0, "error": str(batch)[:120]}
+        elif isinstance(batch, list):
+            source_status[name] = {"status": "ok" if batch else "empty", "count": len(batch), "error": ""}
             merged.extend(batch)
 
     merged = dedup_references(merged)
 
-    # Unified post-filter across providers
     filtered: list[dict[str, Any]] = []
     for r in merged:
         if lang_filter and r.get("lang") != lang_filter:
@@ -411,7 +431,25 @@ async def search_all(
                 continue
         filtered.append(r)
 
-    return rank_by_relevance(filtered, query, limit=limit)
+    return {
+        "items": rank_by_relevance(filtered, query, limit=limit),
+        "sources": source_status,
+    }
+
+
+async def search_all(
+    query: str,
+    *,
+    limit: int = 25,
+    lang: str | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    kind: str | None = None,
+) -> list[dict[str, Any]]:
+    res = await search_all_with_meta(
+        query, limit=limit, lang=lang, year_from=year_from, year_to=year_to, kind=kind,
+    )
+    return res["items"]
 
 
 # ------------------------------------------------------------------ Paste / CNKI Multi-Format Parser

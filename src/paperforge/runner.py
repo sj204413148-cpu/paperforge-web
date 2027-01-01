@@ -70,13 +70,14 @@ async def start_job(
             raise RuntimeError(f"您同时最多可运行 {max_jobs} 个写作任务，请等待当前任务完成或取消后再试")
 
     cfg, billing_mode = billing.resolve_effective_llm_config(user_id)
-    needs_llm = [s for s in ordered_stages if s != "edit"]
-    if needs_llm and not llm_ready(cfg):
+    strict_llm_stages = [s for s in ordered_stages if s != "edit"]
+    will_use_llm = bool(strict_llm_stages) or ("edit" in ordered_stages and llm_ready(cfg))
+    if strict_llm_stages and not llm_ready(cfg):
         if is_web_mode():
             raise RuntimeError("平台暂未配置默认模型接口，请在右上角「模型设置」中开启并填写您的自有 API Key (BYOK)。")
         raise RuntimeError("未配置大模型接口（LLM_BASE_URL / LLM_API_KEY），无法运行内置智能体；可在设置中配置，或使用外部 Agent 协议。")
 
-    if needs_llm and billing_mode == "platform":
+    if will_use_llm and billing_mode == "platform":
         billing.check_sufficient_credits(user_id)
 
     job = storage.create_job(
@@ -117,10 +118,15 @@ async def cancel_job(pid: str) -> bool:
     if not job or job.get("status") not in ("queued", "running"):
         return False
     job_id = job["id"]
+    was_queued = job.get("status") == "queued"
     marked = await event_bus.request_cancel(job_id)
     task = ACTIVE_TASKS.get(job_id)
     if task and not task.done():
         task.cancel()
+    # Immediately finalize queued jobs so they cannot stay stuck blocking subsequent runs
+    if was_queued and (not task or task.done() or not _should_use_arq()):
+        storage.update_job(job_id, status="cancelled", cancel_requested=True, finished_at=time.time())
+        await event_bus.publish(job_id, "job_cancelled", message="任务已在排队阶段取消")
     return marked
 
 
@@ -250,23 +256,27 @@ class AgentRunner:
     ) -> dict[str, Any]:
         self._check_abort()
         assert self.client is not None
-        data, res = await self.client.chat_json(
+        from .llm import extract_json
+
+        # Always record token usage before attempting JSON parsing (so failed parses still count!)
+        res = await self.client.chat(
             [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
             stage=stage,
             temperature=temperature,
             max_tokens=max_tokens,
+            json_mode=True,
         )
         await self._record(stage, res)
-        return data
+        return extract_json(res.content)
 
-    async def _chat_text(
+    async def _chat_text_result(
         self,
         stage: str,
         system: str,
         prompt: str,
         temperature: float = 0.7,
         max_tokens: int = 4000,
-    ) -> str:
+    ) -> LLMResult:
         self._check_abort()
         assert self.client is not None
         res = await self.client.chat(
@@ -276,6 +286,17 @@ class AgentRunner:
             max_tokens=max_tokens,
         )
         await self._record(stage, res)
+        return res
+
+    async def _chat_text(
+        self,
+        stage: str,
+        system: str,
+        prompt: str,
+        temperature: float = 0.7,
+        max_tokens: int = 4000,
+    ) -> str:
+        res = await self._chat_text_result(stage, system, prompt, temperature=temperature, max_tokens=max_tokens)
         return res.content
 
     # ---------------------------------------------------------------- main loop
@@ -345,8 +366,9 @@ class AgentRunner:
             raise RuntimeError("请先完成规划阶段")
         selected = storage.list_references(self.pid, selected_only=True)
         respect = bool(self.options.get("respect_user_selection", True))
-        if respect and len(selected) >= 8:
-            raise StageSkipped(f"已有 {len(selected)} 篇用户选定文献，跳过自动检索")
+        min_refs = orchestrator.min_refs_for_project(proj)
+        if respect and len(selected) >= min_refs:
+            raise StageSkipped(f"已有 {len(selected)} 篇用户选定文献（达当前模板建议数 {min_refs} 篇），跳过自动检索")
         brief = prompts.build_literature_prompt(proj, sections, len(selected))
         await self._agent_event("literature", "start", "生成检索式", prompt=brief["prompt"])
         data = await self._chat_json("literature", brief["system"], brief["prompt"], temperature=0.3, max_tokens=1500)
@@ -391,27 +413,40 @@ class AgentRunner:
             await self._agent_event(
                 "write", "start", f"写作：{heads}", agent=name, prompt=task["prompt"], task_id=task["task_id"]
             )
+            allowed_ids = [s["id"] for s in task["sections"]]
             try:
-                text = await self._chat_text(
+                res = await self._chat_text_result(
                     "write", task["system"], task["prompt"], temperature=0.7,
                     max_tokens=min(8000, int(task["word_budget"] * 2.2) + 600),
                 )
-                report = orchestrator.merge_results(self.pid, [text])
-                if not report["filled"] and len(task["sections"]) == 1:
-                    cleaned = orchestrator.clean_body(text)
-                    if consistency.count_chars(cleaned) >= 30:
-                        storage.update_section(
-                            task["sections"][0]["id"],
-                            {"content": cleaned, "status": "done"},
-                            snapshot_reason="ai_write",
-                        )
-                        report["filled"] = 1
-                        latest = storage.list_sections(self.pid)
-                        if all(
-                            consistency.count_chars(s.get("content") or "") >= orchestrator.MIN_SECTION_CHARS
-                            for s in latest
-                        ):
-                            storage.update_project(self.pid, {"status": "written"})
+                # Protect original manuscript when output is truncated by max_tokens
+                if str(res.finish_reason or "").lower() == "length":
+                    proj_now = self._project()
+                    meta_now = dict(proj_now.get("meta") or {})
+                    trunc = dict(meta_now.get("truncated_drafts") or {})
+                    trunc[task["task_id"]] = {
+                        "sections": [s["heading"] for s in task["sections"]],
+                        "content": res.content,
+                        "ts": time.time(),
+                    }
+                    storage.update_project_meta(self.pid, {"truncated_drafts": trunc})
+                    msg = f"模型输出因长度上限截断（finish_reason=length），已保存候选稿并保留原稿，请续写或调高 max_tokens：{heads}"
+                    await self._agent_event("write", "error", msg, agent=name, task_id=task["task_id"], truncated=True)
+                    return {"task_id": task["task_id"], "ok": False, "truncated": True, "filled": 0, "error": msg}
+
+                text = res.content
+                report = orchestrator.merge_results(self.pid, [text], allowed_section_ids=allowed_ids)
+                if report.get("rejected_headings"):
+                    msg = f"模型返回了非目标章节 {report['rejected_headings']}，已拦截并保存候选稿，未覆盖原稿"
+                    await self._agent_event("write", "error", msg, agent=name, task_id=task["task_id"])
+                if not report["filled"]:
+                    err_detail = (
+                        f"未能匹配并写入目标章节（可能存在错章/歧义/空输出）："
+                        f"未匹配={report['unknown_headings']}，被拦截={report.get('rejected_headings', [])}"
+                    )
+                    await self._agent_event("write", "error", err_detail, agent=name, task_id=task["task_id"])
+                    return {"task_id": task["task_id"], "ok": False, "filled": 0, "error": err_detail}
+
                 await self._agent_event(
                     "write", "done", f"完成 {report['filled']}/{len(task['sections'])} 节",
                     agent=name, task_id=task["task_id"], filled=report["filled"], unknown=report["unknown_headings"],
@@ -500,7 +535,20 @@ class AgentRunner:
                     await self._agent_event("edit", "error", f"{sec['heading']}：{exc}", agent=name)
 
             if targets:
-                await asyncio.gather(*(_revise(s) for s in targets))
+                low_balance_serial = False
+                if self.billing_mode == "platform" and len(targets) > 1:
+                    user_row = storage.get_user_by_id(self.user_id)
+                    bal = int((user_row or {}).get("credit_balance") or 0)
+                    threshold = max(billing.effective_min_start_credits() * 4, 2000)
+                    low_balance_serial = bal < threshold
+                if low_balance_serial:
+                    await self._agent_event("edit", "progress", "当前积分余量偏紧，已自动降级为顺序单并发返修以防超扣")
+                    for s in targets:
+                        if self.quota_exhausted:
+                            break
+                        await _revise(s)
+                else:
+                    await asyncio.gather(*(_revise(s) for s in targets))
 
         fin = orchestrator.finalize_text(self.pid, auto_fix_terms=True)
         await self._agent_event(
@@ -522,8 +570,13 @@ class AgentRunner:
                 await self._agent_event("edit", "done", "摘要已生成", agent="摘要编辑")
             except (LLMError, ValueError, billing.InsufficientCreditsError) as exc:
                 await self._agent_event("edit", "error", f"摘要生成失败：{exc}", agent="摘要编辑")
+        if self.quota_exhausted:
+            raise billing.InsufficientCreditsError("平台积分余额已耗尽，已完成返修已保留。请补充额度或开启 BYOK 继续。")
         if not abstract_ok:
             storage.update_project_meta(self.pid, {"edited_at": time.time()})
-            storage.update_project(self.pid, {"status": "ready"})
+            secs_now = storage.list_sections(self.pid)
+            has_body = any(consistency.count_chars(s.get("content") or "") >= 30 for s in secs_now)
+            if has_body and self.client is None:
+                storage.update_project(self.pid, {"status": "ready"})
 
         return {"revised": revised, "abstract": abstract_ok, **fin}

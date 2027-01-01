@@ -1,7 +1,9 @@
 """Sliding-window rate limiter supporting Redis (production web) and in-memory fallback (local/tests)."""
 from __future__ import annotations
 
+import ipaddress
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -12,6 +14,28 @@ from fastapi import HTTPException, Request
 from .config import get_redis_url, is_web_mode
 
 log = logging.getLogger(__name__)
+
+# Atomic Redis sliding-window script: only ZADD when under the limit so rejected retries
+# cannot keep extending the lockout window.
+_REDIS_SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local now_ms = tonumber(ARGV[1])
+local window_ms = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+local ttl = tonumber(ARGV[5])
+
+redis.call('ZREMRANGEBYSCORE', key, 0, now_ms - window_ms)
+local count = redis.call('ZCARD', key)
+if count >= limit then
+    local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+    local oldest_score = oldest[2] or now_ms
+    return {0, oldest_score}
+end
+redis.call('ZADD', key, now_ms, member)
+redis.call('EXPIRE', key, ttl)
+return {1, 0}
+"""
 
 
 class MemoryRateLimiter:
@@ -42,23 +66,21 @@ class RedisRateLimiter:
         import redis
 
         self._client = redis.Redis.from_url(redis_url, decode_responses=True, socket_timeout=2.0)
+        self._script = self._client.register_script(_REDIS_SLIDING_WINDOW_LUA)
 
     def allow(self, key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
         now_ms = int(time.time() * 1000)
         window_ms = window_seconds * 1000
         rkey = f"pf:rl:{key}"
-        pipe = self._client.pipeline(transaction=True)
-        pipe.zremrangebyscore(rkey, 0, now_ms - window_ms)
-        pipe.zcard(rkey)
-        pipe.zadd(rkey, {f"{now_ms}-{time.perf_counter_ns()}": now_ms})
-        pipe.expire(rkey, window_seconds + 5)
-        res = pipe.execute()
-        current_count = int(res[1])
-        if current_count >= limit:
-            oldest = self._client.zrange(rkey, 0, 0, withscores=True)
-            retry_after = window_seconds
-            if oldest:
-                retry_after = max(1, int((oldest[0][1] + window_ms - now_ms) / 1000))
+        member = f"{now_ms}-{time.perf_counter_ns()}"
+        res = self._script(
+            keys=[rkey],
+            args=[now_ms, window_ms, limit, member, window_seconds + 5],
+        )
+        allowed = int(res[0]) == 1
+        if not allowed:
+            oldest_ms = float(res[1]) if len(res) > 1 else float(now_ms)
+            retry_after = max(1, int((oldest_ms + window_ms - now_ms) / 1000))
             return False, retry_after
         return True, 0
 
@@ -91,14 +113,46 @@ def reset_rate_limiters() -> None:
     _REDIS_URL_CACHED = ""
 
 
+_TRUSTED_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _is_trusted_proxy(host: str) -> bool:
+    env_flag = os.getenv("TRUST_PROXY_HEADERS", "").strip().lower()
+    if env_flag in ("0", "false", "no", "off"):
+        return False
+    if env_flag in ("1", "true", "yes", "on"):
+        return True
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return any(ip in net for net in _TRUSTED_PROXY_NETS)
+    except ValueError:
+        return False
+
+
 def client_ip(request: Request) -> str:
-    fwd = request.headers.get("X-Forwarded-For")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    real = request.headers.get("X-Real-IP")
-    if real:
-        return real.strip()
-    return request.client.host if request.client else "unknown"
+    peer_host = request.client.host if request.client else ""
+    if _is_trusted_proxy(peer_host):
+        real = (request.headers.get("X-Real-IP") or "").strip()
+        if real:
+            return real
+        fwd = request.headers.get("X-Forwarded-For") or ""
+        if fwd:
+            # Trust only the rightmost hop appended by our reverse proxy, never client-controlled leftmost values.
+            parts = [p.strip() for p in fwd.split(",") if p.strip()]
+            if parts:
+                return parts[-1]
+    return peer_host or "unknown"
 
 
 def check_rate_limit(key: str, limit: int, window_seconds: int) -> None:

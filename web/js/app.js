@@ -270,6 +270,10 @@
       S.uploads = data.uploads || [];
       S.manifest = data.manifest;
       S.job = data.job;
+      S.searchResults = [];
+      S.secDirty = false;
+      if ($('#sQuery')) $('#sQuery').value = S.project.title || '';
+      if ($('#searchResults')) $('#searchResults').innerHTML = '';
       S.outlineDraft = S.sections.map((s) => ({
         id: s.id, level: s.level, heading: s.heading, target_words: s.target_words, intent: s.intent || '',
       }));
@@ -637,10 +641,10 @@
     if (!S.manifest) return;
     const isRunning = S.job && (S.job.status === 'running' || S.job.status === 'queued');
     const statusMap = {
-      done: '已完成', ready: '就绪', blocked: '待前置', partial: '部分完成',
+      done: '已完成', ready: '就绪', blocked: '待前置', partial: '部分完成', stale: '待复检',
     };
     $('#pipelineStages').innerHTML = (S.manifest.stages || []).map((st) => {
-      const cls = st.status === 'done' ? 'done' : (st.status === 'blocked' ? 'blocked' : '');
+      const cls = st.status === 'done' ? 'done' : (st.status === 'blocked' ? 'blocked' : (st.status === 'stale' ? 'warn' : ''));
       const label = statusMap[st.status] || st.status;
       return `<div class="stage-card ${cls}" data-jump="${esc(st.key)}" title="${esc(st.duty || '')}">
         <div class="stage-top"><span>${esc(st.emoji || '')}</span><span>${esc(st.role)}</span></div>
@@ -822,6 +826,10 @@
       S.uploads = data.uploads || [];
       S.manifest = data.manifest;
       S.job = data.job;
+      S.searchResults = [];
+      S.secDirty = false;
+      if ($('#sQuery')) $('#sQuery').value = S.project.title || '';
+      if ($('#searchResults')) $('#searchResults').innerHTML = '';
       S.outlineDraft = S.sections.map((s) => ({
         id: s.id, level: s.level, heading: s.heading, target_words: s.target_words, intent: s.intent || '',
       }));
@@ -832,11 +840,13 @@
 
   /* ================================================================ Tabs */
   function switchTab(tab) {
-    S.activeTab = tab;
-    $$('.tab', $('#mainTabs')).forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-    $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + tab));
-    if (tab === 'review' && S.project) loadQuality();
-    if (tab === 'export' && S.project) loadActivities();
+    // Pipeline stage key 'edit' maps to tab 'export'
+    const mapped = tab === 'edit' ? 'export' : tab;
+    S.activeTab = mapped;
+    $$('.tab', $('#mainTabs')).forEach((b) => b.classList.toggle('active', b.dataset.tab === mapped));
+    $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + mapped));
+    if (mapped === 'review' && S.project) loadQuality();
+    if (mapped === 'export' && S.project) loadActivities();
     window.dispatchEvent(new Event('pf:ui-updated'));
   }
 
@@ -896,6 +906,17 @@
         ${glossary ? `<div class="plan-sec"><strong>动态术语表：</strong><div class="plan-tags">${glossary}</div></div>` : ''}
       `;
     }
+    const meta = S.project.meta || {};
+    const hasBackup = !!((meta.outline_backup || {}).sections || []).length;
+    $('#btnRestoreOutline')?.classList.toggle('hidden', !hasBackup);
+    const orphans = meta.orphaned_sections || [];
+    const oBanner = $('#orphanedBanner');
+    if (oBanner) {
+      oBanner.classList.toggle('hidden', !orphans.length);
+      if (orphans.length) {
+        $('#orphanedText').textContent = `重新规划后有 ${orphans.length} 个含正文的旧章节未被匹配（${orphans.map((x) => x.heading).join('、')}），已安全保留，不会丢失。`;
+      }
+    }
     renderOutlineEditor();
   }
 
@@ -937,12 +958,34 @@
           const to = idx + dir;
           if (to < 0 || to >= S.outlineDraft.length) return;
           [S.outlineDraft[idx], S.outlineDraft[to]] = [S.outlineDraft[to], S.outlineDraft[idx]];
-          renderOutlineEditor();
+          const meta = S.project.meta || {};
+    const hasBackup = !!((meta.outline_backup || {}).sections || []).length;
+    $('#btnRestoreOutline')?.classList.toggle('hidden', !hasBackup);
+    const orphans = meta.orphaned_sections || [];
+    const oBanner = $('#orphanedBanner');
+    if (oBanner) {
+      oBanner.classList.toggle('hidden', !orphans.length);
+      if (orphans.length) {
+        $('#orphanedText').textContent = `重新规划后有 ${orphans.length} 个含正文的旧章节未被匹配（${orphans.map((x) => x.heading).join('、')}），已安全保留，不会丢失。`;
+      }
+    }
+    renderOutlineEditor();
         });
       });
       $('[data-odel]', el).addEventListener('click', () => {
         S.outlineDraft.splice(idx, 1);
-        renderOutlineEditor();
+        const meta = S.project.meta || {};
+    const hasBackup = !!((meta.outline_backup || {}).sections || []).length;
+    $('#btnRestoreOutline')?.classList.toggle('hidden', !hasBackup);
+    const orphans = meta.orphaned_sections || [];
+    const oBanner = $('#orphanedBanner');
+    if (oBanner) {
+      oBanner.classList.toggle('hidden', !orphans.length);
+      if (orphans.length) {
+        $('#orphanedText').textContent = `重新规划后有 ${orphans.length} 个含正文的旧章节未被匹配（${orphans.map((x) => x.heading).join('、')}），已安全保留，不会丢失。`;
+      }
+    }
+    renderOutlineEditor();
       });
     });
   }
@@ -1055,7 +1098,7 @@
       return `<div class="s-item">
         <div style="min-width:0;flex:1">
           <div class="s-item-title">${titleHtml}</div>
-          <div class="s-item-meta">${esc(it.authors || '')} · ${esc(it.source || '')} (${esc(it.year || '-')}) · 引用 ${it.cites || 0} · ${esc(it.origin || '')}</div>
+          <div class="s-item-meta">${esc(it.authors || '')} · ${esc(it.source || '')} (${esc(it.year || '-')}) · 引用 ${it.cites === null || it.cites === undefined ? '未知' : it.cites} · ${esc(it.origin || '')}</div>
           ${it.abstract ? `<div class="s-item-abs">${esc(it.abstract.slice(0, 220))}${it.abstract.length > 220 ? '…' : ''}</div>` : ''}
         </div>
         <button class="btn btn-sm btn-primary" data-sadd="${idx}" style="align-self:flex-start;white-space:nowrap">+ 入库</button>
@@ -1305,6 +1348,7 @@
     $('#cfgCrMail').value = c.crossref_mailto || '';
     $('#cfgS2Key').value = '';
     $('#cfgS2Key').placeholder = c.has_semantic_key ? '已保存密钥（留空保留）' : '';
+    if ($('#cfgClearS2Key')) $('#cfgClearS2Key').checked = false;
     const srcs = c.sources_enabled || {};
     $('#cfgSrcOa').checked = srcs.openalex !== false;
     $('#cfgSrcCr').checked = srcs.crossref !== false;
@@ -1354,6 +1398,7 @@
       if ($('#cfgApiKey').value.trim()) patch.llm_api_key = $('#cfgApiKey').value.trim();
       if ($('#cfgClearKey').checked) patch.clear_api_key = true;
       if ($('#cfgS2Key').value.trim()) patch.semantic_api_key = $('#cfgS2Key').value.trim();
+      if ($('#cfgClearS2Key')?.checked) patch.clear_semantic_key = true;
       await api('/api/v1/config', { method: 'POST', body: patch });
       await loadConfig();
       closeModal('modalSettings');
@@ -1605,9 +1650,16 @@
         const cleaned = raw.replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
         body = JSON.parse(cleaned);
       }
-      await api(`/api/v1/projects/${S.project.id}/stages/${S.modeBStage}/submit`, {
+      const res = await api(`/api/v1/projects/${S.project.id}/stages/${S.modeBStage}/submit`, {
         method: 'POST', body,
       });
+      if (S.modeBStage === 'write' && res && res.filled === 0) {
+        const unk = (res.unknown_headings || []).join('、');
+        const rej = (res.rejected_headings || []).join('、');
+        const amb = (res.ambiguous_headings || []).join('、');
+        toast(`未写入任何章节！未匹配：${unk || '无'}；被拦截：${rej || '无'}；同名歧义：${amb || '无'}`, true);
+        return;
+      }
       closeModal('modalModeB');
       await loadProject(S.project.id);
       toast(`已提交 ${S.modeBStage} 阶段结果`);
@@ -1983,13 +2035,13 @@
             title_font: $('#tplTitleFont').value.trim(),
             body_font: $('#tplBodyFont').value.trim(),
             en_font: $('#tplEnFont').value.trim(),
-            size: Number($('#tplSize').value) || 12,
-            line: Number($('#tplLine').value) || 1.5,
-            indent: Number($('#tplIndent').value) || 2,
-            margin_top_cm: Number($('#tplMarginTB').value) || 2.54,
-            margin_bottom_cm: Number($('#tplMarginTB').value) || 2.54,
-            margin_left_cm: Number($('#tplMarginLR').value) || 3.17,
-            margin_right_cm: Number($('#tplMarginLR').value) || 3.17,
+            size: $('#tplSize').value.trim() === '' ? 12 : Number($('#tplSize').value),
+            line: $('#tplLine').value.trim() === '' ? 1.5 : Number($('#tplLine').value),
+            indent: $('#tplIndent').value.trim() === '' ? 2 : Number($('#tplIndent').value),
+            margin_top_cm: $('#tplMarginTB').value.trim() === '' ? 2.54 : Number($('#tplMarginTB').value),
+            margin_bottom_cm: $('#tplMarginTB').value.trim() === '' ? 2.54 : Number($('#tplMarginTB').value),
+            margin_left_cm: $('#tplMarginLR').value.trim() === '' ? 3.17 : Number($('#tplMarginLR').value),
+            margin_right_cm: $('#tplMarginLR').value.trim() === '' ? 3.17 : Number($('#tplMarginLR').value),
           },
         });
         $('#tplName').value = '';
@@ -1999,10 +2051,29 @@
     });
 
     // Create project
-    const openCreate = () => { $('#newTitle').value = ''; $('#newMaterial').value = ''; openModal('modalCreate'); };
+    let newWordsTouched = false;
+    $('#newWords')?.addEventListener('input', () => { newWordsTouched = true; });
+    $('#newDocType')?.addEventListener('change', () => {
+      if (newWordsTouched) return;
+      const dt = $('#newDocType').value;
+      if (dt === '设计方案报告') $('#newWords').value = 1500;
+      else if (dt === '文献综述') $('#newWords').value = 2000;
+      else if (dt === '开题报告') $('#newWords').value = 2000;
+      else {
+        const w = S.meta?.degree_profiles?.[$('#newDegree').value]?.words;
+        if (w) $('#newWords').value = w;
+      }
+    });
+    const openCreate = () => {
+      newWordsTouched = false;
+      $('#newTitle').value = '';
+      $('#newMaterial').value = '';
+      openModal('modalCreate');
+    };
     $('#btnNewProject').addEventListener('click', openCreate);
     $('#btnWelcomeCreate').addEventListener('click', openCreate);
     $('#newDegree').addEventListener('change', () => {
+      if (newWordsTouched) return;
       const w = S.meta?.degree_profiles?.[$('#newDegree').value]?.words;
       if (w) $('#newWords').value = w;
     });
@@ -2078,25 +2149,70 @@
       const fd = new FormData();
       fd.append('file', file);
       try {
-        await api(`/api/v1/projects/${S.project.id}/uploads`, { method: 'POST', formData: fd });
+        const res = await api(`/api/v1/projects/${S.project.id}/uploads`, { method: 'POST', formData: fd });
         e.target.value = '';
         await refreshSilent(S.project.id);
-        toast(`已解析并并入素材：${file.name}`);
+        if (res.warning || res.chars === 0) {
+          toast(res.warning || `未能从「${file.name}」提取到文字`, true);
+        } else {
+          toast(`已解析并并入素材：${file.name}（${res.chars} 字）`);
+        }
       } catch (err) { toast(err.message, true); }
     });
     $('#btnRunPlan').addEventListener('click', () => startRun(['plan']));
     $('#btnModeBPlan').addEventListener('click', () => openModeB('plan'));
     $('#btnDefaultOutline').addEventListener('click', async () => {
       if (!S.project) return;
+      const hasProse = S.sections.some((s) => (s.content || '').trim().length > 0);
+      if (hasProse && !confirm('当前项目已有撰写好的正文，重新生成默认大纲会替换现有结构（系统将自动备份，可随时撤销）。确定继续吗？')) {
+        return;
+      }
       try {
-        await api(`/api/v1/projects/${S.project.id}/outline/default`, { method: 'POST' });
+        await api(`/api/v1/projects/${S.project.id}/outline/default`, {
+          method: 'POST', body: { confirm: hasProse },
+        });
         await refreshSilent(S.project.id);
-        toast('已生成默认大纲骨架');
+        toast(hasProse ? '已生成默认大纲（旧稿已备份，可点「撤销上次大纲替换」恢复）' : '已生成默认大纲骨架');
+      } catch (e) { toast(e.message, true); }
+    });
+    $('#btnRestoreOutline')?.addEventListener('click', async () => {
+      if (!S.project) return;
+      try {
+        await api(`/api/v1/projects/${S.project.id}/outline/restore`, { method: 'POST' });
+        await refreshSilent(S.project.id);
+        toast('已恢复上次大纲及全部原稿');
+      } catch (e) { toast(e.message, true); }
+    });
+    $('#btnRestoreOrphans')?.addEventListener('click', async () => {
+      if (!S.project) return;
+      try {
+        await api(`/api/v1/projects/${S.project.id}/outline/orphans/restore`, { method: 'POST' });
+        await refreshSilent(S.project.id);
+        toast('已将未匹配旧章节恢复至大纲末尾');
+      } catch (e) { toast(e.message, true); }
+    });
+    $('#btnClearOrphans')?.addEventListener('click', async () => {
+      if (!S.project || !confirm('确认不再保留这些未匹配旧章节？（已存的历史版本仍可留存）')) return;
+      try {
+        await api(`/api/v1/projects/${S.project.id}/outline/orphans`, { method: 'DELETE' });
+        await refreshSilent(S.project.id);
+        toast('已清除待确认提示');
       } catch (e) { toast(e.message, true); }
     });
     $('#btnAddOutlineRow').addEventListener('click', () => {
       S.outlineDraft.push({ level: 2, heading: '新章节', target_words: 600, intent: '' });
-      renderOutlineEditor();
+      const meta = S.project.meta || {};
+    const hasBackup = !!((meta.outline_backup || {}).sections || []).length;
+    $('#btnRestoreOutline')?.classList.toggle('hidden', !hasBackup);
+    const orphans = meta.orphaned_sections || [];
+    const oBanner = $('#orphanedBanner');
+    if (oBanner) {
+      oBanner.classList.toggle('hidden', !orphans.length);
+      if (orphans.length) {
+        $('#orphanedText').textContent = `重新规划后有 ${orphans.length} 个含正文的旧章节未被匹配（${orphans.map((x) => x.heading).join('、')}），已安全保留，不会丢失。`;
+      }
+    }
+    renderOutlineEditor();
     });
     $('#btnSaveOutline').addEventListener('click', async () => {
       if (!S.project) return;
@@ -2392,15 +2508,24 @@
     $('#btnModeBEdit').addEventListener('click', () => openModeB('edit'));
     const doExport = async (format) => {
       if (!S.project) return;
+      if (S.secDirty && !confirm('当前编辑章节还有未保存的修改，导出将不包含未保存草稿。是否继续导出？')) {
+        return;
+      }
       try {
         const res = await api(`/api/v1/projects/${S.project.id}/export`, {
           method: 'POST', body: { format, template: $('#expTemplate').value },
         });
-        $('#exportResult').textContent = `导出成功：${format.toUpperCase()}（${res.size} bytes，${res.chars} 字，${res.references} 篇文献）`;
+        if (res.can_export === false && (res.warnings || []).length) {
+          toast(`已作为草稿导出（仍有质检错误：${res.warnings[0]}）`, true);
+        } else if ((res.missing_figures || []).length) {
+          toast(`已导出 ${format.toUpperCase()}（缺图 ${res.missing_figures.length} 处，已插入占位）`, true);
+        } else {
+          toast(`已导出 ${format.toUpperCase()}`);
+        }
+        $('#exportResult').textContent = `导出成功：${format.toUpperCase()}（模板：${res.template_used || $('#expTemplate').value}，${res.size} bytes，${res.chars} 字，${res.references} 篇文献）`;
         const a = document.createElement('a');
         a.href = res.download;
         a.click();
-        toast(`已导出 ${format.toUpperCase()}`);
       } catch (e) { toast(e.message, true); }
     };
     $('#btnExportDocx').addEventListener('click', () => doExport('docx'));

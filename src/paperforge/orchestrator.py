@@ -6,6 +6,7 @@ These functions are shared by the built-in runner (Mode A) and the external agen
 from __future__ import annotations
 
 import asyncio
+import difflib
 import re
 import time
 from typing import Any
@@ -14,6 +15,14 @@ from . import consistency, docprofiles, prompts, scholar, storage
 from .models import AbstractBundle, ResearchPlan, ReviewReport
 
 MIN_SECTION_CHARS = 80
+
+
+def min_refs_for_project(project: dict[str, Any]) -> int:
+    from . import templates
+
+    owner = str(project.get("user_id") or "local")
+    tpl = templates.get_template(project.get("school_template"), user_id=owner)
+    return max(1, int(tpl.get("min_refs") or 8))
 
 
 def _require_project(pid: str) -> dict[str, Any]:
@@ -40,18 +49,29 @@ def strip_numbering(h: str) -> str:
 
 
 def split_markdown_sections(md: str) -> list[tuple[str, str]]:
-    """Split agent output by markdown headings (## / ### / ####)."""
-    text = re.sub(r"```(?:markdown|md)?\s*\n?", "", str(md or ""))
+    """Split agent output by markdown headings (## / ### / ####) while preserving code fences."""
+    raw = str(md or "").replace("\r\n", "\n")
+    # Only strip an outer markdown/md wrapper when the entire payload is wrapped in one fence.
+    wrapped = re.fullmatch(r"\s*```(?:markdown|md)\s*\n(.*?)\n```\s*", raw, flags=re.S)
+    text = wrapped.group(1) if wrapped else raw
     out: list[tuple[str, str]] = []
     cur: str | None = None
     buf: list[str] = []
+    in_fence = False
     for line in text.splitlines():
-        m = re.match(r"^\s*#{1,4}\s+(.+?)\s*#*\s*$", line)
-        if m:
+        if re.match(r"^\s*```", line):
+            in_fence = not in_fence
             if cur is not None:
-                out.append((cur, "\n".join(buf)))
-            cur, buf = m.group(1).strip(), []
-        elif cur is not None:
+                buf.append(line)
+            continue
+        if not in_fence:
+            m = re.match(r"^\s*#{1,4}\s+(.+?)\s*#*\s*$", line)
+            if m:
+                if cur is not None:
+                    out.append((cur, "\n".join(buf)))
+                cur, buf = m.group(1).strip(), []
+                continue
+        if cur is not None:
             buf.append(line)
     if cur is not None:
         out.append((cur, "\n".join(buf)))
@@ -60,30 +80,62 @@ def split_markdown_sections(md: str) -> list[tuple[str, str]]:
 
 def clean_body(text: str) -> str:
     t = str(text or "").replace("\r\n", "\n")
+    code_slots: list[str] = []
+
+    def _hold_code(m: re.Match[str]) -> str:
+        tok = f"\x00CODEBLOCK_{len(code_slots)}\x00"
+        code_slots.append(m.group(0))
+        return tok
+
+    t = re.sub(r"```.*?```", _hold_code, t, flags=re.S)
     t = re.sub(r"\*\*(.+?)\*\*", r"\1", t)
     t = re.sub(r"(?m)^\s*[-*•]\s+", "", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
+    for idx, block in enumerate(code_slots):
+        t = t.replace(f"\x00CODEBLOCK_{idx}\x00", block)
     return t.strip()
 
 
 def match_section(heading: str, sections: list[dict[str, Any]]) -> dict[str, Any] | None:
-    exact = {norm_heading(s["heading"]): s for s in sections}
+    hit, _amb = match_section_ex(heading, sections)
+    return hit
+
+
+def match_section_ex(
+    heading: str,
+    sections: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Match heading strictly without silently picking the last duplicate sibling.
+
+    Returns (matched_section_or_None, ambiguous_candidates).
+    """
     key = norm_heading(heading)
-    if key in exact:
-        return exact[key]
+    exact_hits = [s for s in sections if norm_heading(s["heading"]) == key]
+    if len(exact_hits) == 1:
+        return (exact_hits[0], [])
+    if len(exact_hits) > 1:
+        return (None, exact_hits)
+
     key2 = norm_heading(strip_numbering(heading))
     if not key2:
-        return None
-    for s in sections:
-        if norm_heading(strip_numbering(s["heading"])) == key2:
-            return s
-    # Loose containment fallback (only for reasonably long headings)
+        return (None, [])
+    stripped_hits = [s for s in sections if norm_heading(strip_numbering(s["heading"])) == key2]
+    if len(stripped_hits) == 1:
+        return (stripped_hits[0], [])
+    if len(stripped_hits) > 1:
+        return (None, stripped_hits)
+
     if len(key2) >= 4:
-        cands = [s for s in sections if key2 in norm_heading(s["heading"]) or
-                 norm_heading(strip_numbering(s["heading"])) in key2]
+        cands = [
+            s for s in sections
+            if key2 in norm_heading(s["heading"])
+            or norm_heading(strip_numbering(s["heading"])) in key2
+        ]
         if len(cands) == 1:
-            return cands[0]
-    return None
+            return (cands[0], [])
+        if len(cands) > 1:
+            return (None, cands)
+    return (None, [])
 
 
 # ------------------------------------------------------------------ Stage 1: Plan
@@ -131,6 +183,93 @@ def _rebalance_words(nodes: list[dict[str, Any]], target: int) -> None:
             n["words"] = max(100, int(n["words"] * k))
 
 
+def _heading_similarity(a: str, b: str) -> float:
+    na = norm_heading(strip_numbering(a))
+    nb = norm_heading(strip_numbering(b))
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    if len(na) >= 2 and len(nb) >= 2 and (na in nb or nb in na):
+        return max(0.75, min(len(na), len(nb)) / max(len(na), len(nb)))
+    bga = {na[i : i + 2] for i in range(len(na) - 1)} if len(na) >= 2 else {na}
+    bgb = {nb[i : i + 2] for i in range(len(nb) - 1)} if len(nb) >= 2 else {nb}
+    union = len(bga | bgb)
+    jaccard = (len(bga & bgb) / union) if union else 0.0
+    seq_ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+    return max(jaccard, seq_ratio)
+
+
+def _backup_outline(pid: str, existing: list[dict[str, Any]], reason: str) -> None:
+    if not existing:
+        return
+    snap = [
+        {
+            "id": s["id"],
+            "level": s["level"],
+            "heading": s["heading"],
+            "target_words": s["target_words"],
+            "intent": s.get("intent") or "",
+            "content": s.get("content") or "",
+            "status": s.get("status") or "pending",
+        }
+        for s in existing
+    ]
+    for s in existing:
+        if (s.get("content") or "").strip():
+            storage.add_section_revision(s["id"], reason=reason)
+    storage.update_project_meta(pid, {
+        "outline_backup": {
+            "reason": reason,
+            "saved_at": time.time(),
+            "sections": snap,
+        }
+    })
+
+
+def restore_outline_backup(pid: str) -> list[dict[str, Any]]:
+    proj = _require_project(pid)
+    meta = proj.get("meta") or {}
+    backup = meta.get("outline_backup")
+    if not isinstance(backup, dict) or not backup.get("sections"):
+        raise ValueError("没有可恢复的大纲备份")
+    restored = storage.replace_sections(pid, backup["sections"])
+    storage.update_project_meta(pid, {"outline_backup": None, "review_stale": True})
+    return restored
+
+
+def restore_orphaned_sections(pid: str) -> list[dict[str, Any]]:
+    proj = _require_project(pid)
+    meta = proj.get("meta") or {}
+    orphans = list(meta.get("orphaned_sections") or [])
+    if not orphans:
+        return storage.list_sections(pid)
+    current = storage.list_sections(pid)
+    merged = [
+        {
+            "id": s["id"], "level": s["level"], "heading": s["heading"],
+            "target_words": s["target_words"], "intent": s.get("intent") or "",
+            "content": s.get("content") or "", "status": s.get("status") or "pending",
+        }
+        for s in current
+    ]
+    seen_ids = {s["id"] for s in merged}
+    for o in orphans:
+        if o.get("id") not in seen_ids:
+            merged.append({
+                "id": o.get("id"),
+                "level": int(o.get("level") or 1),
+                "heading": str(o.get("heading") or "恢复章节"),
+                "target_words": int(o.get("target_words") or 600),
+                "intent": str(o.get("intent") or ""),
+                "content": str(o.get("content") or ""),
+                "status": "done" if str(o.get("content") or "").strip() else "pending",
+            })
+    res = storage.replace_sections(pid, merged)
+    storage.update_project_meta(pid, {"orphaned_sections": [], "review_stale": True})
+    return res
+
+
 def apply_plan(pid: str, data: dict[str, Any]) -> dict[str, Any]:
     proj = _require_project(pid)
     plan = ResearchPlan.model_validate(_sanitize_plan_dict(data))
@@ -139,19 +278,82 @@ def apply_plan(pid: str, data: dict[str, Any]) -> dict[str, Any]:
     nodes = [c.model_dump() for c in plan.chapters]
     existing = storage.list_sections(pid)
     replaced = False
+    preserved_written = 0
+    orphaned_sections: list[dict[str, Any]] = []
+
     if nodes:
         _rebalance_words(nodes, target)
-        old = {norm_heading(s["heading"]): s for s in existing}
+        _backup_outline(pid, existing, reason="before_replan")
+        used_old_ids: set[str] = set()
+        matched_old: list[dict[str, Any] | None] = [None] * len(nodes)
+
+        # Pass 1: exact normalized heading
+        for i, n in enumerate(nodes):
+            key = norm_heading(n["heading"])
+            hit = next((s for s in existing if s["id"] not in used_old_ids and norm_heading(s["heading"]) == key), None)
+            if hit:
+                matched_old[i] = hit
+                used_old_ids.add(hit["id"])
+
+        # Pass 2: stripped numbering exact match
+        for i, n in enumerate(nodes):
+            if matched_old[i] is not None:
+                continue
+            key2 = norm_heading(strip_numbering(n["heading"]))
+            if not key2:
+                continue
+            hit = next(
+                (s for s in existing if s["id"] not in used_old_ids and norm_heading(strip_numbering(s["heading"])) == key2),
+                None,
+            )
+            if hit:
+                matched_old[i] = hit
+                used_old_ids.add(hit["id"])
+
+        # Pass 3: fuzzy heading match (preserves content when title is renamed e.g. "系统设计" -> "系统架构设计")
+        for i, n in enumerate(nodes):
+            if matched_old[i] is not None:
+                continue
+            best_s = None
+            best_score = 0.0
+            for s in existing:
+                if s["id"] in used_old_ids or not (s.get("content") or "").strip():
+                    continue
+                sc = _heading_similarity(n["heading"], s["heading"])
+                if sc > best_score:
+                    best_score = sc
+                    best_s = s
+            if best_s is not None and best_score >= 0.50:
+                matched_old[i] = best_s
+                used_old_ids.add(best_s["id"])
+
         merged = []
-        for n in nodes:
-            prev = old.get(norm_heading(n["heading"]))
+        for i, n in enumerate(nodes):
+            prev = matched_old[i]
+            prev_content = (prev or {}).get("content", "")
+            if prev_content.strip():
+                preserved_written += 1
             merged.append({
+                "id": prev["id"] if prev else None,
                 "level": n["level"],
                 "heading": n["heading"],
                 "target_words": n["words"],
                 "intent": n["intent"],
-                "content": (prev or {}).get("content", ""),
+                "content": prev_content,
             })
+
+        # Keep unmatched sections that already contain prose in meta.orphaned_sections (never silently drop!)
+        for s in existing:
+            if s["id"] not in used_old_ids and (s.get("content") or "").strip():
+                orphaned_sections.append({
+                    "id": s["id"],
+                    "level": s["level"],
+                    "heading": s["heading"],
+                    "target_words": s["target_words"],
+                    "intent": s.get("intent") or "",
+                    "content": s.get("content") or "",
+                })
+
         storage.replace_sections(pid, merged)
         replaced = True
     elif not existing:
@@ -164,7 +366,10 @@ def apply_plan(pid: str, data: dict[str, Any]) -> dict[str, Any]:
 
     plan_dict = plan.model_dump()
     plan_dict.pop("chapters", None)
-    storage.update_project_meta(pid, {"plan": plan_dict, "plan_at": time.time()})
+    meta_updates: dict[str, Any] = {"plan": plan_dict, "plan_at": time.time(), "review_stale": True}
+    if orphaned_sections:
+        meta_updates["orphaned_sections"] = orphaned_sections
+    storage.update_project_meta(pid, meta_updates)
     storage.update_project(pid, {"status": "planned"})
     secs = storage.list_sections(pid)
     return {
@@ -173,16 +378,62 @@ def apply_plan(pid: str, data: dict[str, Any]) -> dict[str, Any]:
         "total_target_words": sum(int(s["target_words"]) for s in secs),
         "glossary": len(plan.glossary),
         "invariants": len(plan.invariants),
+        "preserved_written": preserved_written,
+        "orphaned_count": len(orphaned_sections),
+        "orphaned_headings": [o["heading"] for o in orphaned_sections],
     }
 
 
-def apply_default_outline(pid: str) -> list[dict[str, Any]]:
+def apply_default_outline(pid: str, *, confirm: bool = False) -> list[dict[str, Any]]:
     proj = _require_project(pid)
+    existing = storage.list_sections(pid)
+    written_cnt = sum(1 for s in existing if (s.get("content") or "").strip())
+    if written_cnt > 0 and not confirm:
+        raise ValueError(f"当前已有 {written_cnt} 个章节包含正文，直接生成默认大纲会覆盖现有结构。请确认后再执行（系统会自动备份以支持撤销）。")
+    if existing:
+        _backup_outline(pid, existing, reason="before_default_outline")
     skeleton = docprofiles.default_outline(proj.get("doc_type"), int(proj.get("words") or 10000))
-    return storage.replace_sections(pid, [
+    res = storage.replace_sections(pid, [
         {"level": n["level"], "heading": n["heading"], "target_words": n["words"], "intent": n["intent"]}
         for n in skeleton
     ])
+    storage.update_project_meta(pid, {"review_stale": True})
+    return res
+
+
+def sync_citations_after_ref_change(
+    pid: str,
+    old_selected_ids: list[str],
+    new_selected_ids: list[str],
+) -> dict[str, Any]:
+    """Keep prose citations pinned to the same reference object when refs are toggled/deleted/reordered."""
+    if old_selected_ids == new_selected_ids or not old_selected_ids:
+        return {"modified_sections": 0, "changed": False}
+    new_pos = {rid: idx for idx, rid in enumerate(new_selected_ids, 1)}
+    mapping: dict[int, int] = {}
+    changed = False
+    for old_idx, rid in enumerate(old_selected_ids, 1):
+        if rid in new_pos:
+            mapping[old_idx] = new_pos[rid]
+            if new_pos[rid] != old_idx:
+                changed = True
+        else:
+            changed = True
+    if not changed:
+        return {"modified_sections": 0, "changed": False}
+
+    modified = 0
+    for s in storage.list_sections(pid):
+        c0 = s.get("content") or ""
+        if not c0:
+            continue
+        c1 = consistency.remap_citations(c0, mapping, removed_marker="[失效引用]")
+        if c1 != c0:
+            storage.update_section(s["id"], {"content": c1}, snapshot_reason="ref_sync")
+            modified += 1
+    if modified:
+        storage.update_project_meta(pid, {"review_stale": True})
+    return {"modified_sections": modified, "changed": True}
 
 
 # ------------------------------------------------------------------ Stage 2: Literature
@@ -203,12 +454,13 @@ async def run_literature_search(
         "searched_at": time.time(),
     }})
 
-    if respect_user_selection and len(selected) >= 8:
+    min_refs = min_refs_for_project(proj)
+    if respect_user_selection and len(selected) >= min_refs:
         return {
             "added": 0,
             "selected_added": 0,
             "skipped": True,
-            "reason": f"已有 {len(selected)} 篇用户选定文献，未自动补充（如需扩充请设置 respect_user_selection=false）。",
+            "reason": f"已有 {len(selected)} 篇用户选定文献（达到当前模板建议数 {min_refs} 篇），未自动补充（如需扩充请设置 respect_user_selection=false）。",
             "total": len(storage.list_references(pid)),
         }
     if not queries:
@@ -300,14 +552,16 @@ def build_tasks(
         wanted = set(section_ids)
         targets = [s for s in sections if s["id"] in wanted]
     elif only_empty:
-        targets = [s for s in sections if consistency.count_chars(s.get("content") or "") < MIN_SECTION_CHARS]
+        # Never overwrite non-empty short drafts (1, 79, or 80 chars are all preserved!)
+        targets = [s for s in sections if consistency.count_chars(s.get("content") or "") == 0]
     if not targets:
         return []
 
     tasks = []
     for gi, group in enumerate(_group_sections(targets, max(1, min(group_size, 6))), 1):
         query = " ".join(f"{s['heading']} {s.get('intent', '')}" for s in group)
-        recommended = _recommend_refs(refs[:40], f"{proj.get('title', '')} {query}", k=8)
+        # Rank across ALL selected refs (including #41+), preserving real 1-based reference indices
+        recommended = _recommend_refs(refs, f"{proj.get('title', '')} {query}", k=8)
         tasks.append({
             "task_id": f"T{gi}",
             "stage": "write",
@@ -325,20 +579,51 @@ def build_tasks(
     return tasks
 
 
-def merge_results(pid: str, results: list[str], auto_fix_terms: bool = False) -> dict[str, Any]:
-    _require_project(pid)
+def merge_results(
+    pid: str,
+    results: list[str],
+    auto_fix_terms: bool = False,
+    *,
+    allowed_section_ids: set[str] | list[str] | None = None,
+) -> dict[str, Any]:
+    proj = _require_project(pid)
     sections = storage.list_sections(pid)
+    allowed_set = set(allowed_section_ids) if allowed_section_ids is not None else None
     filled: list[dict[str, Any]] = []
     unknown: list[str] = []
+    rejected: list[str] = []
+    ambiguous: list[str] = []
+    pending_drafts: list[dict[str, Any]] = []
+
     for md in results:
         parts = split_markdown_sections(md)
-        if not parts and len(sections) == 1 and str(md).strip():
+        if not parts and allowed_set and len(allowed_set) == 1 and str(md).strip():
+            only_sec = next((s for s in sections if s["id"] in allowed_set), None)
+            if only_sec:
+                parts = [(only_sec["heading"], str(md))]
+        elif not parts and len(sections) == 1 and str(md).strip():
             parts = [(sections[0]["heading"], str(md))]
         for heading, body in parts:
-            target = match_section(heading, sections)
+            target, amb_cands = match_section_ex(heading, sections)
             body = clean_body(body)
+            if amb_cands:
+                # If allowed_set uniquely resolves duplicate headings (e.g. two "本章小结"), use it
+                if allowed_set is not None:
+                    scoped = [c for c in amb_cands if c["id"] in allowed_set]
+                    if len(scoped) == 1:
+                        target = scoped[0]
+                if not target:
+                    ambiguous.append(heading)
+                    pending_drafts.append({"heading": heading, "reason": "ambiguous", "content": body, "ts": time.time()})
+                    continue
             if not target:
                 unknown.append(heading)
+                pending_drafts.append({"heading": heading, "reason": "unknown", "content": body, "ts": time.time()})
+                continue
+            if allowed_set is not None and target["id"] not in allowed_set:
+                # Never overwrite a section outside the requested write scope!
+                rejected.append(heading)
+                pending_drafts.append({"heading": heading, "target_id": target["id"], "reason": "out_of_scope", "content": body, "ts": time.time()})
                 continue
             if consistency.count_chars(body) < 30:
                 continue
@@ -350,17 +635,26 @@ def merge_results(pid: str, results: list[str], auto_fix_terms: bool = False) ->
             filled.append({"id": target["id"], "heading": target["heading"],
                            "words": consistency.count_chars(body)})
 
+    if pending_drafts:
+        meta = dict(proj.get("meta") or {})
+        existing_pending = list(meta.get("pending_drafts") or [])
+        existing_pending.extend(pending_drafts)
+        storage.update_project_meta(pid, {"pending_drafts": existing_pending[-20:]})
+
     fixed = consistency.fix_terms(pid) if auto_fix_terms else None
     latest = storage.list_sections(pid)
     missing = [s["heading"] for s in latest
                if consistency.count_chars(s.get("content") or "") < MIN_SECTION_CHARS]
-    if not missing:
-        storage.update_project(pid, {"status": "written"})
-    storage.update_project_meta(pid, {"written_at": time.time()})
+    if filled:
+        if not missing:
+            storage.update_project(pid, {"status": "written"})
+        storage.update_project_meta(pid, {"written_at": time.time(), "review_stale": True})
     return {
         "filled": len(filled),
         "detail": filled,
         "unknown_headings": unknown,
+        "rejected_headings": rejected,
+        "ambiguous_headings": ambiguous,
         "missing": missing,
         "total_chars": sum(consistency.count_chars(s.get("content") or "") for s in latest),
         "term_fix": fixed,
@@ -394,7 +688,7 @@ def apply_review(pid: str, data: dict[str, Any], machine: dict[str, Any] | None 
         k: machine.get(k) for k in ("total_chars", "completion", "cited_count", "reference_count",
                                      "bad_citations", "issues")
     }, "reviewed_at": time.time()}
-    storage.update_project_meta(pid, {"review": payload})
+    storage.update_project_meta(pid, {"review": payload, "review_stale": False})
     storage.update_project(pid, {"status": "reviewed"})
     return payload
 
@@ -518,20 +812,28 @@ def pipeline_manifest(pid: str) -> dict[str, Any]:
     sections = storage.list_sections(pid)
     refs = storage.list_references(pid, selected_only=True)
     written = sum(1 for s in sections if consistency.count_chars(s.get("content") or "") >= MIN_SECTION_CHARS)
+    min_refs = min_refs_for_project(proj)
+    review_stale = bool(meta.get("review_stale"))
 
     status = {
         "plan": "done" if meta.get("plan") and sections else "ready",
-        "literature": "done" if len(refs) >= 5 else ("partial" if refs else "ready"),
+        "literature": "done" if len(refs) >= min_refs else ("partial" if refs else "ready"),
         "write": ("done" if sections and written == len(sections)
                   else (f"{written}/{len(sections)}" if written else ("ready" if sections else "blocked"))),
-        "review": "done" if meta.get("review") else ("ready" if written else "blocked"),
-        "edit": "done" if meta.get("edited_at") else ("ready" if written else "blocked"),
+        "review": ("stale" if (meta.get("review") and review_stale)
+                   else ("done" if meta.get("review") else ("ready" if written else "blocked"))),
+        "edit": ("stale" if (meta.get("edited_at") and review_stale)
+                 else ("done" if meta.get("edited_at") else ("ready" if written else "blocked"))),
     }
     stages = [{"key": k, **prompts.role_info(k), "status": status[k]} for k in prompts.ROLES]
     return {
         "project_id": pid,
         "title": proj.get("title"),
         "status": proj.get("status"),
+        "min_refs": min_refs,
+        "review_stale": review_stale,
+        "has_outline_backup": bool((meta.get("outline_backup") or {}).get("sections")),
+        "orphaned_count": len(meta.get("orphaned_sections") or []),
         "stages": stages,
         "stats": {
             "sections": len(sections),

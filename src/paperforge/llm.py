@@ -8,9 +8,44 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from httpcore._backends.anyio import AnyIOBackend
 import httpx
 
+from . import crypto
 from .config import load_config, resolve_stage_model
+
+
+class _SSRFSafeAsyncBackend(AnyIOBackend):
+    """Pin DNS resolution to a validated public IP at TCP connect time to defeat DNS rebinding."""
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> Any:
+        try:
+            pinned_ip = crypto.resolve_and_validate_public_ip(host, port)
+        except ValueError as exc:
+            raise LLMError(str(exc)) from exc
+        return await super().connect_tcp(
+            pinned_ip,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+
+def _build_ssrf_safe_transport() -> httpx.AsyncHTTPTransport:
+    transport = httpx.AsyncHTTPTransport()
+    pool = getattr(transport, "_pool", None)
+    if pool is None or not hasattr(pool, "_network_backend"):
+        raise LLMError("当前 HTTP 运行时不支持连接级 SSRF 防护")
+    pool._network_backend = _SSRFSafeAsyncBackend()
+    return transport
 
 
 class LLMError(RuntimeError):
@@ -25,6 +60,7 @@ class LLMResult:
     completion_tokens: int = 0
     total_tokens: int = 0
     latency_ms: int = 0
+    finish_reason: str = ""
 
 
 def extract_json(raw: str) -> dict[str, Any]:
@@ -106,12 +142,18 @@ class AsyncLLMClient:
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
+        enforce_public_ip = bool(cfg.get("enforce_public_ip"))
         last_err: Exception | None = None
         async with self._sem:
             for attempt in range(retries + 1):
                 t0 = time.perf_counter()
                 try:
-                    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+                    transport = _build_ssrf_safe_transport() if enforce_public_ip else None
+                    async with httpx.AsyncClient(
+                        timeout=timeout,
+                        follow_redirects=False,
+                        transport=transport,
+                    ) as client:
                         resp = await client.post(url, headers=headers, json=payload)
 
                     # Some OpenAI-compatible endpoints reject response_format; retry once without it.
@@ -127,7 +169,9 @@ class AsyncLLMClient:
                         raise LLMError(f"LLM 接口错误 HTTP {resp.status_code}: {resp.text[:300]}")
 
                     data = resp.json()
-                    content = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                    choice0 = (data.get("choices") or [{}])[0]
+                    content = (choice0.get("message") or {}).get("content") or ""
+                    finish_reason = str(choice0.get("finish_reason") or "")
                     usage = data.get("usage") or {}
                     latency_ms = int((time.perf_counter() - t0) * 1000)
                     return LLMResult(
@@ -137,6 +181,7 @@ class AsyncLLMClient:
                         completion_tokens=int(usage.get("completion_tokens") or 0),
                         total_tokens=int(usage.get("total_tokens") or 0),
                         latency_ms=latency_ms,
+                        finish_reason=finish_reason,
                     )
                 except LLMError:
                     raise
@@ -171,6 +216,9 @@ class AsyncLLMClient:
                 "model": res.model,
                 "latency_ms": res.latency_ms,
                 "reply": (res.content or "OK")[:80],
+                "prompt_tokens": int(res.prompt_tokens or 0),
+                "completion_tokens": int(res.completion_tokens or 0),
+                "total_tokens": int(res.total_tokens or 0),
             }
         finally:
             self._override_cfg = orig

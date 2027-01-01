@@ -233,41 +233,64 @@ def writing_hint(doc_type: str | None) -> str:
     return str(get_profile(doc_type).get("writing_hint") or "")
 
 
-def format_doc_fields(project: dict[str, Any]) -> str:
+_COVER_PII_KEYS = {
+    "student_name", "student_id", "advisor", "teacher", "author_en",
+    "college", "class_name", "submit_date", "thesis_code", "phone", "email",
+}
+
+
+def format_doc_fields(project: dict[str, Any], *, for_llm: bool = False) -> str:
     meta = project.get("meta")
     if not isinstance(meta, dict):
         return ""
     vals = meta.get("doc_fields")
     if not isinstance(vals, dict) or not vals:
         return ""
+    from .docs_io import scrub_pii
+
     prof = get_profile(project.get("doc_type"))
     lines = []
     for f in prof.get("fields", []):
-        v = str(vals.get(f["key"]) or "").strip()
+        key = str(f.get("key") or "")
+        if for_llm and key in _COVER_PII_KEYS:
+            continue
+        v = str(vals.get(key) or "").strip()
         if v:
-            lines.append(f"- {f['label']}：{v}")
+            if for_llm:
+                v = scrub_pii(v)
+            if v:
+                lines.append(f"- {f['label']}：{v}")
     return "\n".join(lines)
 
 
 def default_outline(doc_type: str | None, total_words: int = 10000) -> list[dict[str, Any]]:
-    """Build a balanced neutral outline skeleton for a given document type."""
+    """Build a balanced neutral outline skeleton whose target words match total_words."""
     plan = get_profile(doc_type).get("outline") or PROFILES["毕业初稿"]["outline"]
-    budget = max(800, int(total_words * 0.96))
+    target = max(600, int(total_words))
+    budget = max(500, int(target * 0.96))
+
+    # For compact documents (e.g. 1500/2000 words), drop optional sub-headings so each section stays meaningful
+    min_per_node = 150
+    total_slots = sum(1 + len(subs) if subs else 1 for _, subs in plan)
+    keep_subs = (budget // max(1, total_slots)) >= min_per_node
+
     weights = []
     for heading, subs in plan:
         w = 0.75 if any(k in heading for k in ("绪论", "引言", "结论", "总结", "展望", "成果")) else 1.0
-        w += 0.2 * len(subs)
+        if keep_subs:
+            w += 0.2 * len(subs)
         weights.append(w)
     wsum = sum(weights) or 1.0
 
     nodes: list[dict[str, Any]] = []
     for (heading, subs), w in zip(plan, weights):
-        chap_words = max(250, int(budget * w / wsum))
-        if not subs:
+        chap_words = max(100, int(round(budget * w / wsum)))
+        if not subs or not keep_subs:
             nodes.append({"level": 1, "heading": heading, "words": chap_words, "intent": ""})
             continue
-        lead = max(180, min(350, int(chap_words * 0.14)))
-        per = max(250, int((chap_words - lead) / len(subs)))
+        lead = max(80, min(320, int(round(chap_words * 0.14))))
+        remain = max(100 * len(subs), chap_words - lead)
+        per = max(100, int(round(remain / len(subs))))
         nodes.append({"level": 1, "heading": heading, "words": lead, "intent": "章首过渡与导语"})
         for j, sub in enumerate(subs, 1):
             nodes.append({
@@ -276,4 +299,16 @@ def default_outline(doc_type: str | None, total_words: int = 10000) -> list[dict
                 "words": per,
                 "intent": "",
             })
+
+    # Re-scale proportionally so sum matches target exactly (within rounding)
+    cur_sum = sum(n["words"] for n in nodes)
+    if cur_sum > 0 and abs(cur_sum - target) / target > 0.05:
+        scale = target / cur_sum
+        for n in nodes:
+            n["words"] = max(80, int(round(n["words"] * scale)))
+    diff = target - sum(n["words"] for n in nodes)
+    if nodes and abs(diff) > 0:
+        largest = max(nodes, key=lambda x: x["words"])
+        if largest["words"] + diff >= 80:
+            largest["words"] += diff
     return nodes

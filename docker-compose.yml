@@ -75,6 +75,12 @@ services:
       api:
         condition: service_healthy
     command: ["arq", "paperforge.worker.WorkerSettings"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, redis; r = redis.from_url(os.environ['REDIS_URL'], socket_timeout=3); assert r.ping()"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
 
   nginx:
     image: nginx:1.27-alpine
@@ -85,6 +91,7 @@ services:
       # - "443:443"
     volumes:
       - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/security_headers.conf:/etc/nginx/snippets/security_headers.conf:ro
       - ./web:/usr/share/nginx/html:ro
       # - ./deploy/certs:/etc/nginx/certs:ro
     depends_on:

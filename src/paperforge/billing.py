@@ -96,6 +96,7 @@ def resolve_effective_llm_config(user_id: str) -> tuple[dict[str, Any], str]:
                 "llm_timeout": platform["llm_timeout"],
                 "llm_max_concurrency": platform["llm_max_concurrency"],
                 "stage_models": {s: str(stage_models_raw.get(s) or "").strip() for s in STAGES},
+                "enforce_public_ip": True,
             }
             return cfg, "byok"
 

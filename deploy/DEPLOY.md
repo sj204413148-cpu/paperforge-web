@@ -35,9 +35,10 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ## 3. 启动全部服务
 
 ```bash
-docker compose up -d --build
-docker compose ps
-docker compose logs -f api worker
+docker compose --env-file .env.web config --quiet
+docker compose --env-file .env.web up -d --build
+docker compose --env-file .env.web ps
+docker compose --env-file .env.web logs -f api worker
 ```
 
 打开 `http://<服务器公网IP>` 即可访问：

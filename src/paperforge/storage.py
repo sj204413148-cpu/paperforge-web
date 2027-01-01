@@ -26,6 +26,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from .config import get_database_url
 from .db_schema import (
@@ -59,6 +60,7 @@ _SECTION_MUTABLE = {
 _JOB_MUTABLE = {
     "status", "error", "cancel_requested", "finished_at", "billing_mode",
 }
+_JOB_EVENT_LOCK = threading.Lock()
 
 _ENGINE_LOCK = threading.Lock()
 _ENGINES: dict[str, Engine] = {}
@@ -812,6 +814,32 @@ def get_refresh_token_by_hash(token_hash: str) -> dict[str, Any] | None:
     return dict(r._mapping) if r else None
 
 
+def consume_refresh_token(token_hash: str) -> dict[str, Any] | None:
+    """Atomically revoke an active, unexpired refresh token once and return it.
+
+    Prevents concurrent refresh requests from minting two valid session pairs.
+    """
+    ts = now()
+    with get_engine().begin() as conn:
+        cur = conn.execute(
+            update(refresh_tokens)
+            .where(
+                and_(
+                    refresh_tokens.c.token_hash == token_hash,
+                    refresh_tokens.c.revoked_at.is_(None),
+                    refresh_tokens.c.expires_at >= ts,
+                )
+            )
+            .values(revoked_at=ts)
+        )
+        if cur.rowcount != 1:
+            return None
+        row = conn.execute(
+            select(refresh_tokens).where(refresh_tokens.c.token_hash == token_hash)
+        ).fetchone()
+    return dict(row._mapping) if row else None
+
+
 def revoke_refresh_token(token_hash: str) -> None:
     with get_engine().begin() as conn:
         conn.execute(
@@ -1160,16 +1188,17 @@ def mark_job_cancel_requested(job_id: str) -> bool:
         return cur.rowcount > 0
 
 
-def recover_stale_jobs() -> int:
-    """Mark any in-flight running jobs left behind by a crashed worker as errored."""
+def recover_stale_jobs(stale_seconds: int = 600) -> int:
+    """Mark only genuinely stale running jobs (no update/heartbeat within stale_seconds) as errored."""
     ts = now()
+    cutoff = ts - max(60, int(stale_seconds))
     with get_engine().begin() as conn:
         cur = conn.execute(
             update(jobs)
-            .where(jobs.c.status == "running")
+            .where(and_(jobs.c.status == "running", jobs.c.updated_at < cutoff))
             .values(
                 status="error",
-                error="服务重启导致任务中断，已完成章节已保留，可继续从剩余阶段重跑。",
+                error="服务重启或超时导致任务中断，已完成章节已保留，可继续从剩余阶段重跑。",
                 finished_at=ts,
                 updated_at=ts,
             )
@@ -1178,24 +1207,39 @@ def recover_stale_jobs() -> int:
 
 
 def append_job_event(job_id: str, event_name: str, data: dict[str, Any]) -> dict[str, Any]:
-    ts = now()
-    with get_engine().begin() as conn:
-        max_seq = conn.execute(
-            select(func.max(job_events.c.seq)).where(job_events.c.job_id == job_id)
-        ).scalar()
-        seq = 0 if max_seq is None else int(max_seq) + 1
-        ev_body = {"seq": seq, "event": event_name, "ts": ts, **data}
-        conn.execute(
-            insert(job_events).values(
-                id=new_id(),
-                job_id=job_id,
-                seq=seq,
-                event=event_name,
-                payload=json.dumps(ev_body, ensure_ascii=False, default=str),
-                created_at=ts,
-            )
-        )
-        return ev_body
+    last_exc: IntegrityError | None = None
+    for attempt in range(6):
+        ts = now()
+        try:
+            with _JOB_EVENT_LOCK:
+                with get_engine().begin() as conn:
+                    max_seq = conn.execute(
+                        select(func.max(job_events.c.seq)).where(job_events.c.job_id == job_id)
+                    ).scalar()
+                    seq = 0 if max_seq is None else int(max_seq) + 1
+                    ev_body = {"seq": seq, "event": event_name, "ts": ts, **data}
+                    conn.execute(
+                        insert(job_events).values(
+                            id=new_id(),
+                            job_id=job_id,
+                            seq=seq,
+                            event=event_name,
+                            payload=json.dumps(ev_body, ensure_ascii=False, default=str),
+                            created_at=ts,
+                        )
+                    )
+                    # Refresh heartbeat for active running jobs so long tasks are not recovered as stale
+                    conn.execute(
+                        update(jobs)
+                        .where(and_(jobs.c.id == job_id, jobs.c.status == "running"))
+                        .values(updated_at=ts)
+                    )
+                    return ev_body
+        except IntegrityError as exc:
+            last_exc = exc
+            time.sleep(0.01 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
 
 
 def list_job_events(job_id: str, after_seq: int = -1, limit: int = 500) -> list[dict[str, Any]]:

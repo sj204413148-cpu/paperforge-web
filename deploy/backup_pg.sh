@@ -12,7 +12,30 @@ PG_DB="${POSTGRES_DB:-paperforge}"
 mkdir -p "$BACKUP_DIR"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 OUT_FILE="$BACKUP_DIR/pg_${STAMP}.sql.gz"
+TMP_SQL="${OUT_FILE}.tmp.sql"
+TMP_GZ="${OUT_FILE}.tmp.gz"
 
-docker compose exec -T postgres pg_dump -U "$PG_USER" "$PG_DB" | gzip > "$OUT_FILE"
+cleanup() {
+    rm -f "$TMP_SQL" "$TMP_GZ"
+}
+trap cleanup EXIT INT TERM
+
+if [ -f ".env.web" ]; then
+    docker compose --env-file .env.web exec -T postgres pg_dump -U "$PG_USER" "$PG_DB" > "$TMP_SQL"
+else
+    docker compose exec -T postgres pg_dump -U "$PG_USER" "$PG_DB" > "$TMP_SQL"
+fi
+
+if [ ! -s "$TMP_SQL" ]; then
+    echo "ERROR: pg_dump produced an empty backup file; aborting without deleting old backups." >&2
+    exit 1
+fi
+
+gzip -c "$TMP_SQL" > "$TMP_GZ"
+gzip -t "$TMP_GZ"
+mv -f "$TMP_GZ" "$OUT_FILE"
+rm -f "$TMP_SQL"
+
+# Only prune old backups after the new backup archive is verified and committed
 find "$BACKUP_DIR" -name "pg_*.sql.gz" -type f -mtime +"$KEEP_DAYS" -delete
 echo "Backup saved: $OUT_FILE"

@@ -125,15 +125,14 @@ def rotate_refresh_session(request: Request, response: Response) -> dict[str, An
     if not raw_refresh:
         raise HTTPException(401, "未找到刷新令牌，请重新登录")
     token_hash = sha256_hex(raw_refresh)
-    rec = storage.get_refresh_token_by_hash(token_hash)
-    if not rec or rec.get("revoked_at") is not None or float(rec.get("expires_at") or 0) < time.time():
+    rec = storage.consume_refresh_token(token_hash)
+    if not rec:
         clear_session_cookies(response)
         raise HTTPException(401, "刷新令牌无效或已过期，请重新登录")
     user_row = storage.get_user_by_id(str(rec["user_id"]))
     if not user_row or not user_row.get("is_active"):
         clear_session_cookies(response)
         raise HTTPException(401, "用户不可用")
-    storage.revoke_refresh_token(token_hash)
     return issue_session(response, _user_from_row(user_row))
 
 

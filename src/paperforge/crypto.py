@@ -108,6 +108,40 @@ def _is_forbidden_ip(ip_str: str) -> bool:
     )
 
 
+def resolve_and_validate_public_ip(hostname: str, port: int) -> str:
+    """Resolve hostname right before TCP connect and return a pinned public IP.
+
+    Blocks localhost/internal suffixes and rejects if *any* resolved IP is private,
+    loopback, link-local, multicast, reserved, or unspecified (mitigates DNS rebinding).
+    """
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("Base URL 缺少有效主机名")
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("不允许指向本地或内网地址")
+
+    try:
+        ipaddress.ip_address(host)
+        if _is_forbidden_ip(host):
+            raise ValueError("不允许指向私有、回环或保留 IP 地址")
+        return host
+    except ValueError as exc:
+        if "不允许" in str(exc):
+            raise
+
+    try:
+        ips = resolve_host_ips(host, port)
+    except socket.gaierror as exc:
+        raise ValueError(f"无法解析目标主机域名：{host}") from exc
+
+    if not ips:
+        raise ValueError(f"目标主机域名无有效解析记录：{host}")
+    for ip_str in ips:
+        if _is_forbidden_ip(ip_str):
+            raise ValueError("目标域名解析到了受限内网/保留地址（已拦截）")
+    return ips[0]
+
+
 def validate_external_base_url(url: str, *, allow_private: bool = False) -> str:
     """Validate an OpenAI-compatible base URL against SSRF in public web mode."""
     cleaned = (url or "").strip().rstrip("/")
@@ -132,28 +166,6 @@ def validate_external_base_url(url: str, *, allow_private: bool = False) -> str:
     if allow_private:
         return cleaned
 
-    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-        raise ValueError("不允许指向本地或内网地址")
-
-    # If hostname is a literal IP, check immediately
-    try:
-        ipaddress.ip_address(host)
-        if _is_forbidden_ip(host):
-            raise ValueError("不允许指向私有、回环或保留 IP 地址")
-        return cleaned
-    except ValueError as exc:
-        if "不允许" in str(exc):
-            raise
-
     port = parsed.port or 443
-    try:
-        ips = resolve_host_ips(host, port)
-    except socket.gaierror as exc:
-        raise ValueError(f"无法解析目标主机域名：{host}") from exc
-
-    if not ips:
-        raise ValueError(f"目标主机域名无有效解析记录：{host}")
-    for ip_str in ips:
-        if _is_forbidden_ip(ip_str):
-            raise ValueError(f"目标域名解析到了受限内网/保留地址（已拦截）")
+    resolve_and_validate_public_ip(host, port)
     return cleaned
