@@ -1,8 +1,92 @@
-/* 文枢 v2.6.4 — 首页主入口、认证表单状态与五阶段真实进度同步模块 */
+/* 文枢 v2.6.6 — 首页主入口、认证表单校验、启动失败重试与五阶段进度同步模块 */
 export function createLandingModule(ctx) {
   const {
-    S, $, $$, api, toast, isWeb, showAppShell, bootWorkspace, switchTab,
+    S, $, $$, api, toast, isWeb, showAppShell, bootWorkspace, switchTab, openModal, closeModal,
   } = ctx;
+
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const CODE_RE = /^\d{6}$/;
+
+  let _bootRetryTimer = null;
+  let _bootRetryCount = 0;
+  let _bootRetryHandler = null;
+  let _bootOnlineListener = null;
+
+  function clearBootTimers() {
+    if (_bootRetryTimer) {
+      clearInterval(_bootRetryTimer);
+      _bootRetryTimer = null;
+    }
+    if (_bootOnlineListener) {
+      window.removeEventListener('online', _bootOnlineListener);
+      _bootOnlineListener = null;
+    }
+  }
+
+  function hideBootError() {
+    clearBootTimers();
+    _bootRetryCount = 0;
+    $('#bootErrorView')?.classList.add('hidden');
+  }
+
+  function showBootError(err, onRetry) {
+    clearBootTimers();
+    _bootRetryHandler = onRetry;
+    $('#authView')?.classList.add('hidden');
+    $('#appLayout')?.classList.add('hidden');
+    const view = $('#bootErrorView');
+    if (!view) return;
+    view.classList.remove('hidden');
+
+    const msgEl = $('#bootErrorMsg');
+    const raw = String(err?.message || '').trim();
+    const isNet = /failed to fetch|networkerror|load failed|timeout|aborted/i.test(raw);
+    if (msgEl) {
+      msgEl.textContent = isNet
+        ? '当前网络波动或服务暂不可达，请检查网络连接后重试。'
+        : (raw ? `初始化异常：${raw}` : '未能获取服务初始化状态，请稍后重试。');
+    }
+
+    const retryBtn = $('#btnBootRetry');
+    const reloadBtn = $('#btnBootReload');
+    if (retryBtn && !retryBtn.dataset.bound) {
+      retryBtn.dataset.bound = '1';
+      retryBtn.addEventListener('click', () => {
+        clearBootTimers();
+        if (_bootRetryHandler) _bootRetryHandler();
+      });
+    }
+    if (reloadBtn && !reloadBtn.dataset.bound) {
+      reloadBtn.dataset.bound = '1';
+      reloadBtn.addEventListener('click', () => window.location.reload());
+    }
+
+    const cdEl = $('#bootRetryCountdown');
+    if (_bootRetryCount < 3) {
+      _bootRetryCount += 1;
+      let remain = _bootRetryCount === 1 ? 8 : 15;
+      if (cdEl) cdEl.textContent = `将在 ${remain} 秒后自动重试（第 ${_bootRetryCount}/3 次）…`;
+      _bootRetryTimer = setInterval(() => {
+        remain -= 1;
+        if (remain <= 0) {
+          clearBootTimers();
+          if (cdEl) cdEl.textContent = '正在自动重试连接…';
+          if (_bootRetryHandler) _bootRetryHandler();
+        } else if (cdEl) {
+          cdEl.textContent = `将在 ${remain} 秒后自动重试（第 ${_bootRetryCount}/3 次）…`;
+        }
+      }, 1000);
+    } else if (cdEl) {
+      cdEl.textContent = '已自动重试 3 次，请检查网络后点击「立即重试」。';
+    }
+
+    _bootOnlineListener = () => {
+      clearBootTimers();
+      if (cdEl) cdEl.textContent = '检测到网络已恢复，正在重连…';
+      if (_bootRetryHandler) _bootRetryHandler();
+    };
+    window.addEventListener('online', _bootOnlineListener);
+  }
 
   const STAGE_META = [
     { key: 'plan', label: '选题与大纲规划' },
@@ -226,12 +310,21 @@ export function createLandingModule(ctx) {
       inp.addEventListener('input', () => inp.removeAttribute('aria-invalid'));
     });
 
+    $('#btnOpenArchModal')?.addEventListener('click', () => openModal?.('modalArchInfo'));
+    $('#btnArchGoAuth')?.addEventListener('click', () => {
+      closeModal?.('modalArchInfo');
+      switchAuthTab('login');
+      $('#authCard')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => $('#loginEmail')?.focus({ preventScroll: true }), 260);
+    });
+
     $('#authLoginForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       setAuthErr('');
       const email = $('#loginEmail').value.trim();
       const password = $('#loginPassword').value;
       if (!email) { setAuthErr('请输入登录邮箱地址', 'loginEmail'); return; }
+      if (!EMAIL_RE.test(email)) { setAuthErr('请输入有效的邮箱地址（如 name@example.com）', 'loginEmail'); return; }
       if (!password) { setAuthErr('请输入登录密码', 'loginPassword'); return; }
       const btn = $('#btnDoLogin');
       setBtnLoading(btn, true, '登录中…');
@@ -250,6 +343,7 @@ export function createLandingModule(ctx) {
       setAuthErr('');
       const email = $('#regEmail').value.trim();
       if (!email) { setAuthErr('请先填写注册邮箱地址', 'regEmail'); return; }
+      if (!EMAIL_RE.test(email)) { setAuthErr('请输入有效的邮箱地址（如 name@example.com）', 'regEmail'); return; }
       const btn = $('#btnSendCode');
       btn.disabled = true;
       btn.textContent = '发送中…';
@@ -272,7 +366,8 @@ export function createLandingModule(ctx) {
       const password = $('#regPassword').value;
       const needCode = !$('#regCodeRow')?.classList.contains('hidden');
       if (!email) { setAuthErr('请填写注册邮箱地址', 'regEmail'); return; }
-      if (needCode && code.length < 4) { setAuthErr('请输入 6 位邮箱验证码', 'regCode'); return; }
+      if (!EMAIL_RE.test(email)) { setAuthErr('请输入有效的邮箱地址（如 name@example.com）', 'regEmail'); return; }
+      if (needCode && !CODE_RE.test(code)) { setAuthErr('请输入 6 位纯数字邮箱验证码', 'regCode'); return; }
       if (password.length < 8) { setAuthErr('密码长度至少需要 8 位', 'regPassword'); return; }
       const btn = $('#btnDoRegister');
       setBtnLoading(btn, true, '正在注册…');
@@ -294,6 +389,7 @@ export function createLandingModule(ctx) {
       setAuthErr('');
       const email = $('#rstEmail').value.trim();
       if (!email) { setAuthErr('请先填写注册邮箱地址', 'rstEmail'); return; }
+      if (!EMAIL_RE.test(email)) { setAuthErr('请输入有效的邮箱地址（如 name@example.com）', 'rstEmail'); return; }
       const btn = $('#btnSendResetCode');
       btn.disabled = true;
       btn.textContent = '发送中…';
@@ -315,7 +411,8 @@ export function createLandingModule(ctx) {
       const code = $('#rstCode').value.trim();
       const newPassword = $('#rstNewPassword').value;
       if (!email) { setAuthErr('请输入注册邮箱地址', 'rstEmail'); return; }
-      if (code.length < 4) { setAuthErr('请输入收到的重置验证码', 'rstCode'); return; }
+      if (!EMAIL_RE.test(email)) { setAuthErr('请输入有效的邮箱地址（如 name@example.com）', 'rstEmail'); return; }
+      if (!CODE_RE.test(code)) { setAuthErr('请输入 6 位纯数字重置验证码', 'rstCode'); return; }
       if (newPassword.length < 8) { setAuthErr('新密码长度至少需要 8 位', 'rstNewPassword'); return; }
       const btn = $('#btnDoResetPwd');
       setBtnLoading(btn, true, '正在重置…');
@@ -337,5 +434,5 @@ export function createLandingModule(ctx) {
     });
   }
 
-  return { syncLandingState, bindAuthForms };
+  return { syncLandingState, bindAuthForms, showBootError, hideBootError };
 }

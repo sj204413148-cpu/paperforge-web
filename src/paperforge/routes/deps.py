@@ -25,7 +25,7 @@ MAX_TEMPLATE_DOCX_BYTES = 10 * 1024 * 1024
 MAX_MATERIAL_CHARS = 20000
 _MATERIAL_HEAD_KEEP = 6000
 _UPLOAD_CHUNK_BYTES = 256 * 1024
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
 _SENSITIVE_ERR_RE = re.compile(r"(https?://|sk-[A-Za-z0-9_\-]{6,}|Traceback|psycopg|sqlalchemy|SELECT\s+|INSERT\s+)", re.I)
 
 

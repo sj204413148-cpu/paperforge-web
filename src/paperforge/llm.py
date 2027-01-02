@@ -350,7 +350,7 @@ def _parse_sse_responses_stream(raw_text: str, chosen_model: str) -> tuple[str, 
         return content, model_name, finish_reason, usage, usage_missing
 
     if deltas:
-        return "".join(deltas).strip(), chosen_model, "stop", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}, True
+        return "".join(deltas).strip(), chosen_model, "incomplete", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}, True
     raise LLMError("上游 SSE 响应未包含有效文本内容")
 
 

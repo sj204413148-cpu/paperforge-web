@@ -1,8 +1,11 @@
-/* 文枢 v2.6.3 — 统一应用内非阻塞确认/输入弹窗与键盘无障碍管理模块 */
+/* 文枢 v2.6.6 — 统一应用内非阻塞确认/输入弹窗与完整键盘焦点陷阱管理模块 */
+const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
 export function createDialogModule(ctx) {
   const { $, $$, S, closeOnboarding } = ctx;
   let _resolver = null;
   let _mode = 'confirm';
+  const _openerMap = new Map();
 
   function hasUnsavedChanges() {
     if (S?.secDirty || S?.outlineDirty) return true;
@@ -10,18 +13,62 @@ export function createDialogModule(ctx) {
     return !!(S?.project && pMat && pMat.value !== (S.project.material || ''));
   }
 
-  function focusFirstControl(modalEl) {
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.hidden || el.closest('.hidden')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    return el.getClientRects().length > 0;
+  }
+
+  function getFocusable(container) {
+    if (!container) return [];
+    return Array.from(container.querySelectorAll(FOCUSABLE_SEL)).filter((el) => {
+      if (el.closest('details:not([open])') && el.tagName !== 'SUMMARY') return false;
+      return isVisible(el);
+    });
+  }
+
+  function focusFirstControl(modalEl, preferEl = null) {
+    if (!modalEl) return;
+    const card = modalEl.querySelector('.modal-card');
+    if (card && !card.hasAttribute('tabindex')) card.setAttribute('tabindex', '-1');
     setTimeout(() => {
-      const f = modalEl.querySelector('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled])');
-      if (f) f.focus({ preventScroll: true });
+      if (preferEl && isVisible(preferEl)) {
+        preferEl.focus({ preventScroll: true });
+        return;
+      }
+      const list = getFocusable(modalEl);
+      if (list.length) list[0].focus({ preventScroll: true });
+      else if (card) card.focus({ preventScroll: true });
     }, 10);
+  }
+
+  function onModalOpened(modalEl, preferEl = null) {
+    if (!modalEl) return;
+    const prev = document.activeElement;
+    if (prev && prev !== document.body && !modalEl.contains(prev)) {
+      _openerMap.set(modalEl, prev);
+    }
+    focusFirstControl(modalEl, preferEl);
+  }
+
+  function onModalClosed(modalEl) {
+    if (!modalEl) return;
+    const opener = _openerMap.get(modalEl);
+    _openerMap.delete(modalEl);
+    if (opener && opener.isConnected && isVisible(opener)) {
+      setTimeout(() => opener.focus({ preventScroll: true }), 0);
+    }
   }
 
   function resolve(value) {
     const res = _resolver;
     _resolver = null;
-    $('#modalDialog')?.classList.add('hidden');
+    const modal = $('#modalDialog');
+    modal?.classList.add('hidden');
     $('#btnDialogSecondary')?.classList.add('hidden');
+    if (modal) onModalClosed(modal);
     if (res) res(value);
   }
 
@@ -72,10 +119,16 @@ export function createDialogModule(ctx) {
     } else {
       inpWrap.classList.add('hidden');
     }
+    const prev = document.activeElement;
+    if (prev && prev !== document.body && !modal.contains(prev)) {
+      _openerMap.set(modal, prev);
+    }
     modal.classList.remove('hidden');
+    const card = modal.querySelector('.modal-card');
+    if (card && !card.hasAttribute('tabindex')) card.setAttribute('tabindex', '-1');
     setTimeout(() => {
-      if (isPrompt) { inp.focus(); inp.select(); }
-      else $('#btnDialogOk')?.focus();
+      if (isPrompt) { inp.focus({ preventScroll: true }); inp.select(); }
+      else $('#btnDialogOk')?.focus({ preventScroll: true });
     }, 10);
     return new Promise((res) => {
       _resolver = res;
@@ -122,17 +175,46 @@ export function createDialogModule(ctx) {
       if (e.target === e.currentTarget) cancel();
     });
     document.addEventListener('keydown', (e) => {
+      const openModals = $$ ? Array.from($$('.modal:not(.hidden)')) : [];
+      if (e.key === 'Tab' && openModals.length) {
+        const top = isOpen() ? $('#modalDialog') : openModals[openModals.length - 1];
+        const items = getFocusable(top);
+        if (!items.length) {
+          e.preventDefault();
+          const card = top.querySelector('.modal-card');
+          if (card) card.focus({ preventScroll: true });
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement;
+        if (!top.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus({ preventScroll: true });
+        } else if (e.shiftKey && active === first) {
+          e.preventDefault();
+          last.focus({ preventScroll: true });
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus({ preventScroll: true });
+        }
+        return;
+      }
       if (e.key !== 'Escape') return;
       if (isOpen()) {
         e.preventDefault();
         cancel();
         return;
       }
-      const openModals = $$ ? $$('.modal:not(.hidden)') : [];
       if (openModals.length) {
+        e.preventDefault();
         const top = openModals[openModals.length - 1];
-        if (top.id === 'modalOnboarding' && closeOnboarding) closeOnboarding(false);
-        else top.classList.add('hidden');
+        if (top.id === 'modalOnboarding' && closeOnboarding) {
+          closeOnboarding(false);
+        } else {
+          top.classList.add('hidden');
+          onModalClosed(top);
+        }
       }
     });
     window.addEventListener('beforeunload', (e) => {
@@ -142,5 +224,8 @@ export function createDialogModule(ctx) {
     });
   }
 
-  return { uiConfirm, uiPrompt, uiChoice, cancel, isOpen, bind, focusFirstControl, hasUnsavedChanges };
+  return {
+    uiConfirm, uiPrompt, uiChoice, cancel, isOpen, bind,
+    focusFirstControl, onModalOpened, onModalClosed, hasUnsavedChanges,
+  };
 }

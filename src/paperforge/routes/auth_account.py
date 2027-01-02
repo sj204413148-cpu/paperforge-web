@@ -250,40 +250,80 @@ async def test_my_llm(
             raise HTTPException(403, "仅管理员可测试平台内置引擎；如需测试自定义接口，请开启 BYOK 并填写自有 API Key")
         if body.use_byok:
             existing = storage.get_user_llm_config(user.id) or {}
-            primary_url = str(existing.get("base_url") or "").strip()
-            primary_enc = str(existing.get("api_key_encrypted") or "").strip()
-            primary_model = str(existing.get("llm_model") or "deepseek-chat").strip()
-            primary_fmt = normalize_api_format(existing.get("api_format"))
-            if test_stage:
-                st_map = existing.get("stage_configs") or {}
-                st_saved = st_map.get(test_stage) if isinstance(st_map, dict) and isinstance(st_map.get(test_stage), dict) else {}
+            saved_primary_url = str(existing.get("base_url") or "").strip()
+            saved_primary_enc = str(existing.get("api_key_encrypted") or "").strip()
+            saved_primary_model = str(existing.get("llm_model") or "deepseek-chat").strip()
+            saved_primary_fmt = normalize_api_format(existing.get("api_format"))
+            st_map = existing.get("stage_configs") or {}
+            st_saved = st_map.get(test_stage) if (test_stage and isinstance(st_map, dict) and isinstance(st_map.get(test_stage), dict)) else {}
+
+            if body.use_form_config:
+                if test_stage:
+                    saved_st_url = str(st_saved.get("base_url") or "").strip()
+                    eff_primary_url = (body.primary_base_url.strip() or saved_primary_url).strip()
+                    eff_primary_model = (body.primary_model.strip() or saved_primary_model).strip()
+                    eff_primary_fmt = normalize_api_format(body.primary_api_format.strip() or saved_primary_fmt)
+                    eff_primary_key = body.primary_api_key.strip()
+                    if not eff_primary_key and not body.primary_clear_api_key and saved_primary_enc:
+                        if not saved_primary_url or _url_origin(eff_primary_url) == _url_origin(saved_primary_url):
+                            eff_primary_key = crypto.decrypt_secret(saved_primary_enc)
+
+                    st_url_raw = body.base_url.strip()
+                    eff_url_raw = st_url_raw or eff_primary_url
+                    if not eff_url_raw:
+                        raise HTTPException(400, f"阶段 {test_stage} 尚未配置接口地址，请先填写 Base URL")
+                    safe_url = crypto.validate_external_base_url(eff_url_raw, allow_private=False)
+
+                    raw_key = body.api_key.strip()
+                    if not raw_key and not body.clear_api_key and st_url_raw and st_saved.get("api_key_encrypted"):
+                        if saved_st_url and _url_origin(st_url_raw) == _url_origin(saved_st_url):
+                            raw_key = crypto.decrypt_secret(str(st_saved["api_key_encrypted"]))
+                    if not raw_key and eff_primary_key:
+                        if not st_url_raw or _url_origin(st_url_raw) == _url_origin(eff_primary_url):
+                            raw_key = eff_primary_key
+                    if not raw_key:
+                        raise HTTPException(400, f"阶段 {test_stage} 未填写 API Key（独立地址不复用主密钥）")
+                    eff_model = (body.llm_model.strip() or eff_primary_model).strip()
+                    eff_fmt = normalize_api_format(body.api_format.strip()) if body.api_format.strip() else eff_primary_fmt
+                else:
+                    raw_url = (body.base_url.strip() or saved_primary_url).strip()
+                    safe_url = crypto.validate_external_base_url(raw_url, allow_private=False)
+                    raw_key = body.api_key.strip()
+                    if not raw_key and not body.clear_api_key and saved_primary_enc:
+                        if not saved_primary_url or _url_origin(raw_url) == _url_origin(saved_primary_url):
+                            raw_key = crypto.decrypt_secret(saved_primary_enc)
+                    if not raw_key:
+                        raise HTTPException(400, "请先填写 API Key")
+                    eff_model = (body.llm_model.strip() or saved_primary_model).strip()
+                    eff_fmt = normalize_api_format(body.api_format.strip() or saved_primary_fmt)
+            elif test_stage:
                 st_url_raw = body.base_url.strip() or str(st_saved.get("base_url") or "").strip()
-                eff_url_raw = st_url_raw or primary_url
+                eff_url_raw = st_url_raw or saved_primary_url
                 if not eff_url_raw:
                     raise HTTPException(400, f"阶段 {test_stage} 尚未配置接口地址，请先填写 Base URL")
                 safe_url = crypto.validate_external_base_url(eff_url_raw, allow_private=False)
                 raw_key = body.api_key.strip()
                 if not raw_key and st_saved.get("api_key_encrypted"):
                     raw_key = crypto.decrypt_secret(str(st_saved["api_key_encrypted"]))
-                if not raw_key and primary_enc:
-                    if not st_url_raw or _url_origin(st_url_raw) == _url_origin(primary_url):
-                        raw_key = crypto.decrypt_secret(primary_enc)
+                if not raw_key and saved_primary_enc:
+                    if not st_url_raw or _url_origin(st_url_raw) == _url_origin(saved_primary_url):
+                        raw_key = crypto.decrypt_secret(saved_primary_enc)
                 if not raw_key:
                     raise HTTPException(400, f"阶段 {test_stage} 未填写 API Key（独立地址不复用主密钥）")
                 sm_saved = str((existing.get("stage_models") or {}).get(test_stage) or "").strip()
-                eff_model = (body.llm_model or str(st_saved.get("model") or "") or sm_saved or primary_model).strip()
+                eff_model = (body.llm_model or str(st_saved.get("model") or "") or sm_saved or saved_primary_model).strip()
                 fmt_raw = (body.api_format or str(st_saved.get("api_format") or "")).strip()
-                eff_fmt = normalize_api_format(fmt_raw) if fmt_raw else primary_fmt
+                eff_fmt = normalize_api_format(fmt_raw) if fmt_raw else saved_primary_fmt
             else:
-                raw_url = (body.base_url or primary_url).strip()
+                raw_url = (body.base_url or saved_primary_url).strip()
                 safe_url = crypto.validate_external_base_url(raw_url, allow_private=False)
                 raw_key = body.api_key.strip()
-                if not raw_key and primary_enc:
-                    raw_key = crypto.decrypt_secret(primary_enc)
+                if not raw_key and saved_primary_enc:
+                    raw_key = crypto.decrypt_secret(saved_primary_enc)
                 if not raw_key:
                     raise HTTPException(400, "请先填写 API Key")
-                eff_model = (body.llm_model or primary_model).strip()
-                eff_fmt = normalize_api_format(body.api_format or primary_fmt)
+                eff_model = (body.llm_model or saved_primary_model).strip()
+                eff_fmt = normalize_api_format(body.api_format or saved_primary_fmt)
             cfg = {
                 "llm_base_url": safe_url,
                 "llm_api_key": raw_key,
@@ -307,30 +347,68 @@ async def test_my_llm(
         from ..config import load_config
 
         saved = load_config()
-        primary_url = str(saved.get("llm_base_url") or "").strip()
-        primary_key = str(saved.get("llm_api_key") or "").strip()
-        primary_model = str(saved.get("llm_model") or "deepseek-chat").strip()
-        primary_fmt = normalize_api_format(saved.get("llm_api_format"))
-        if test_stage:
+        saved_primary_url = str(saved.get("llm_base_url") or "").strip()
+        saved_primary_key = str(saved.get("llm_api_key") or "").strip()
+        saved_primary_model = str(saved.get("llm_model") or "deepseek-chat").strip()
+        saved_primary_fmt = normalize_api_format(saved.get("llm_api_format"))
+
+        if body.use_form_config:
+            if test_stage:
+                st_saved = (saved.get("stage_configs") or {}).get(test_stage) or {}
+                saved_st_url = str(st_saved.get("base_url") or "").strip()
+                saved_st_key = str(st_saved.get("api_key") or "").strip()
+                eff_primary_url = (body.primary_base_url.strip() or saved_primary_url).strip()
+                eff_primary_model = (body.primary_model.strip() or saved_primary_model).strip()
+                eff_primary_fmt = normalize_api_format(body.primary_api_format.strip() or saved_primary_fmt)
+                eff_primary_key = body.primary_api_key.strip()
+                if not eff_primary_key and not body.primary_clear_api_key and saved_primary_key:
+                    if not saved_primary_url or _url_origin(eff_primary_url) == _url_origin(saved_primary_url):
+                        eff_primary_key = saved_primary_key
+
+                st_url_raw = body.base_url.strip()
+                base_url = st_url_raw or eff_primary_url
+                eff_model = (body.llm_model.strip() or eff_primary_model).strip()
+                eff_fmt = normalize_api_format(body.api_format.strip()) if body.api_format.strip() else eff_primary_fmt
+
+                api_key = body.api_key.strip()
+                if not api_key and not body.clear_api_key and st_url_raw and saved_st_key:
+                    if saved_st_url and _url_origin(st_url_raw) == _url_origin(saved_st_url):
+                        api_key = saved_st_key
+                if not api_key and eff_primary_key:
+                    if not st_url_raw or _url_origin(st_url_raw) == _url_origin(eff_primary_url):
+                        api_key = eff_primary_key
+                if not base_url or not api_key:
+                    raise HTTPException(400, f"阶段 {test_stage} 缺少 API Base URL 或独立 API Key（独立地址不复用主密钥）")
+            else:
+                base_url = (body.base_url.strip() or saved_primary_url).strip()
+                api_key = body.api_key.strip()
+                if not api_key and not body.clear_api_key and saved_primary_key:
+                    if not saved_primary_url or _url_origin(base_url) == _url_origin(saved_primary_url):
+                        api_key = saved_primary_key
+                if not base_url or not api_key:
+                    raise HTTPException(400, "请先填写 API Base URL 与 API Key")
+                eff_model = (body.llm_model.strip() or saved_primary_model).strip()
+                eff_fmt = normalize_api_format(body.api_format.strip() or saved_primary_fmt)
+        elif test_stage:
             st_saved = (saved.get("stage_configs") or {}).get(test_stage) or {}
             st_url_raw = body.base_url.strip() or str(st_saved.get("base_url") or "").strip()
-            base_url = st_url_raw or primary_url
+            base_url = st_url_raw or saved_primary_url
             api_key = body.api_key.strip() or str(st_saved.get("api_key") or "").strip()
-            if not api_key and primary_key:
-                if not st_url_raw or _url_origin(st_url_raw) == _url_origin(primary_url):
-                    api_key = primary_key
+            if not api_key and saved_primary_key:
+                if not st_url_raw or _url_origin(st_url_raw) == _url_origin(saved_primary_url):
+                    api_key = saved_primary_key
             if not base_url or not api_key:
                 raise HTTPException(400, f"阶段 {test_stage} 缺少 API Base URL 或独立 API Key（独立地址不复用主密钥）")
-            eff_model = (body.llm_model or str(st_saved.get("model") or "") or str((saved.get("stage_models") or {}).get(test_stage) or "") or primary_model).strip()
+            eff_model = (body.llm_model or str(st_saved.get("model") or "") or str((saved.get("stage_models") or {}).get(test_stage) or "") or saved_primary_model).strip()
             fmt_raw = (body.api_format or str(st_saved.get("api_format") or "")).strip()
-            eff_fmt = normalize_api_format(fmt_raw) if fmt_raw else primary_fmt
+            eff_fmt = normalize_api_format(fmt_raw) if fmt_raw else saved_primary_fmt
         else:
-            base_url = (body.base_url or primary_url).strip()
-            api_key = (body.api_key or primary_key).strip()
+            base_url = (body.base_url or saved_primary_url).strip()
+            api_key = (body.api_key or saved_primary_key).strip()
             if not base_url or not api_key:
                 raise HTTPException(400, "请先填写 API Base URL 与 API Key")
-            eff_model = (body.llm_model or primary_model).strip()
-            eff_fmt = normalize_api_format(body.api_format or primary_fmt)
+            eff_model = (body.llm_model or saved_primary_model).strip()
+            eff_fmt = normalize_api_format(body.api_format or saved_primary_fmt)
         cfg = {
             "llm_base_url": base_url,
             "llm_api_key": api_key,

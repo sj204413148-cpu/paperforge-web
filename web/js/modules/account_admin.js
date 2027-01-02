@@ -110,10 +110,17 @@ export function createAccountAdminModule(ctx) {
         body: {
           stage,
           use_byok: isWeb() ? $('#cfgUseByok').checked : true,
+          use_form_config: true,
           base_url: ($(`#cfgStageUrl_${stage}`)?.value || '').trim(),
           api_key: ($(`#cfgStageKey_${stage}`)?.value || '').trim(),
+          clear_api_key: !!$(`#cfgStageClearKey_${stage}`)?.checked,
           llm_model: ($(meta?.modelId)?.value || '').trim(),
           api_format: ($(`#cfgStageFmt_${stage}`)?.value || '').trim(),
+          primary_base_url: $('#cfgBaseUrl')?.value.trim() || '',
+          primary_api_key: $('#cfgApiKey')?.value.trim() || '',
+          primary_clear_api_key: !!$('#cfgClearKey')?.checked,
+          primary_model: $('#cfgModel')?.value.trim() || '',
+          primary_api_format: normalizeUiApiFormat($('#cfgApiFormat')?.value),
         },
       });
       const fmtLabel = res.api_format === 'responses' ? 'Responses · ' : (res.api_format === 'chat_completions' ? 'Chat · ' : '');
@@ -367,8 +374,10 @@ export function createAccountAdminModule(ctx) {
         method: 'POST',
         body: {
           use_byok: isWeb() ? $('#cfgUseByok').checked : true,
+          use_form_config: true,
           base_url: $('#cfgBaseUrl').value.trim(),
           api_key: $('#cfgApiKey').value.trim(),
+          clear_api_key: !!$('#cfgClearKey')?.checked,
           llm_model: $('#cfgModel').value.trim() || 'deepseek-chat',
           api_format: normalizeUiApiFormat($('#cfgApiFormat')?.value),
         },
@@ -633,8 +642,10 @@ export function createAccountAdminModule(ctx) {
         const res = await api('/api/v1/admin/platform-llm/test', {
           method: 'POST',
           body: {
+            use_form_config: true,
             base_url: $('#admPlatUrl')?.value.trim() || '',
             api_key: $('#admPlatKey')?.value.trim() || '',
+            clear_api_key: !!$('#admPlatClearKey')?.checked,
             llm_model: $('#admPlatModel')?.value.trim() || '',
             api_format: $('#admPlatFmt')?.value || '',
           },
@@ -658,10 +669,17 @@ export function createAccountAdminModule(ctx) {
             method: 'POST',
             body: {
               stage,
+              use_form_config: true,
               base_url: $(`#admStUrl_${stage}`)?.value.trim() || '',
               api_key: $(`#admStKey_${stage}`)?.value.trim() || '',
+              clear_api_key: !!$(`#admStClear_${stage}`)?.checked,
               llm_model: $(`#admStModel_${stage}`)?.value.trim() || '',
               api_format: $(`#admStFmt_${stage}`)?.value || '',
+              primary_base_url: $('#admPlatUrl')?.value.trim() || '',
+              primary_api_key: $('#admPlatKey')?.value.trim() || '',
+              primary_clear_api_key: !!$('#admPlatClearKey')?.checked,
+              primary_model: $('#admPlatModel')?.value.trim() || '',
+              primary_api_format: $('#admPlatFmt')?.value || '',
             },
           });
           const fmtLbl = res.api_format === 'responses' ? 'Responses · ' : (res.api_format === 'chat_completions' ? 'Chat · ' : '');

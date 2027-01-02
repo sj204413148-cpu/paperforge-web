@@ -202,9 +202,16 @@ class LLMTestPayload(BaseModel):
     use_byok: bool = Field(default=False)
     base_url: str = Field(default="", max_length=300)
     api_key: str = Field(default="", max_length=300)
+    clear_api_key: bool = Field(default=False)
     llm_model: str = Field(default="deepseek-chat", max_length=120)
     api_format: str = Field(default="auto", max_length=32)
     stage: str = Field(default="", max_length=24)
+    use_form_config: bool = Field(default=False)
+    primary_base_url: str = Field(default="", max_length=300)
+    primary_api_key: str = Field(default="", max_length=300)
+    primary_clear_api_key: bool = Field(default=False)
+    primary_model: str = Field(default="", max_length=120)
+    primary_api_format: str = Field(default="", max_length=32)
 
 
 class RegisterPayload(BaseModel):
@@ -273,8 +280,15 @@ class AdminPlatformLLMTestPayload(BaseModel):
     stage: str = Field(default="", max_length=24)
     base_url: str = Field(default="", max_length=300)
     api_key: str = Field(default="", max_length=300)
+    clear_api_key: bool = Field(default=False)
     llm_model: str = Field(default="", max_length=120)
     api_format: str = Field(default="", max_length=32)
+    use_form_config: bool = Field(default=False)
+    primary_base_url: str = Field(default="", max_length=300)
+    primary_api_key: str = Field(default="", max_length=300)
+    primary_clear_api_key: bool = Field(default=False)
+    primary_model: str = Field(default="", max_length=120)
+    primary_api_format: str = Field(default="", max_length=32)
 
 
 class SectionPolishPayload(BaseModel):

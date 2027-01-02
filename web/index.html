@@ -4,8 +4,21 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>文枢 · 多智能体协同科研写作工作台</title>
+  <meta name="description" content="文枢（PaperForge）是开源的多智能体协同科研写作工作台，覆盖选题规划、真实学术文献检索与核验、分片并发写作、一致性审稿质检及高校级 Word 排版导出。" />
+  <meta name="keywords" content="文枢,PaperForge,多智能体,学术写作,论文写作,文献检索,GB/T 7714,Word排版" />
+  <link rel="canonical" href="/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="文枢 PaperForge" />
+  <meta property="og:title" content="文枢 · 多智能体协同科研写作工作台" />
+  <meta property="og:description" content="选题规划 → 真实文献 → 分片并发写作 → 一致性审稿 → 高校级 Word 排版，全流程可审计的开源科研写作流水线。" />
+  <meta property="og:image" content="/og-cover.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="文枢 · 多智能体协同科研写作工作台" />
+  <meta name="twitter:description" content="选题规划 → 真实文献 → 分片并发写作 → 一致性审稿 → 高校级 Word 排版，全流程可审计的开源科研写作流水线。" />
+  <meta name="twitter:image" content="/og-cover.png" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236366f1'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' dominant-baseline='middle' fill='white' font-family='sans-serif' font-size='34' font-weight='700'%3E%E6%9E%A2%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/css/app.css?v=2.6.5" />
+  <link rel="stylesheet" href="/css/app.css?v=2.6.6" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -19,7 +32,7 @@
       <button id="btnMobileSidebar" class="btn btn-ghost btn-icon mobile-sidebar-toggle hidden" type="button" aria-label="打开或收起项目列表" aria-expanded="false" aria-controls="appSidebar">☰</button>
       <div class="logo">枢</div>
       <div class="brand-copy">
-        <div class="brand-title">文枢 <span class="ver">v2.6.5</span></div>
+        <div class="brand-title">文枢 <span class="ver">v2.6.6</span></div>
         <div class="brand-sub">多智能体协同科研写作工作台</div>
       </div>
     </div>
@@ -40,6 +53,20 @@
     </div>
   </header>
 
+  <!-- 初始化失败 / 弱网断网兜底与重试界面 -->
+  <section id="bootErrorView" class="boot-error-view hidden" role="alert" aria-live="polite">
+    <div class="boot-error-card card">
+      <div class="boot-error-ico" aria-hidden="true">⚠</div>
+      <h2>服务连接暂时中断</h2>
+      <p id="bootErrorMsg" class="muted">当前网络波动或服务暂不可达，请检查网络连接后重试。</p>
+      <div class="boot-error-actions">
+        <button id="btnBootRetry" type="button" class="btn btn-primary">立即重试</button>
+        <button id="btnBootReload" type="button" class="btn btn-ghost">刷新页面</button>
+      </div>
+      <div id="bootRetryCountdown" class="boot-retry-cd muted"></div>
+    </div>
+  </section>
+
   <!-- Web Auth & Product Showcase Landing View（曜石暗黑第一版视觉与动效） -->
   <section id="authView" class="landing-page hidden">
     <!-- Section 1: 55/45 Split Hero + Embedded Glass Auth Card -->
@@ -52,7 +79,7 @@
           <a href="#sec-modes">使用模式</a>
         </nav>
 
-        <div class="hero-eyebrow"><span class="spark" aria-hidden="true"></span>文枢 v2.6.5 · 多智能体学术写作中枢</div>
+        <div class="hero-eyebrow"><span class="spark" aria-hidden="true"></span>文枢 v2.6.6 · 多智能体学术写作中枢</div>
 
         <h1 class="hero-title">
           <span class="mask-line"><span class="mask-inner">让多智能体协同</span></span>
@@ -142,7 +169,7 @@
           <div id="regCodeRow" class="field">
             <label for="regCode">邮箱验证码 <span class="req-mark" aria-hidden="true">*</span></label>
             <div class="input-with-action">
-              <input id="regCode" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字验证码" aria-required="true" aria-describedby="authError" />
+              <input id="regCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字验证码" aria-required="true" aria-describedby="authError" />
               <button id="btnSendCode" class="btn btn-ghost" type="button">发送验证码</button>
             </div>
           </div>
@@ -161,7 +188,7 @@
           <div class="field">
             <label for="rstCode">重置验证码 <span class="req-mark" aria-hidden="true">*</span></label>
             <div class="input-with-action">
-              <input id="rstCode" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字验证码" aria-required="true" aria-describedby="authError" />
+              <input id="rstCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字验证码" aria-required="true" aria-describedby="authError" />
               <button id="btnSendResetCode" class="btn btn-ghost" type="button">发送验证码</button>
             </div>
           </div>
@@ -416,7 +443,7 @@
             <li>支持 Docker Compose 一键公网化</li>
             <li>全部源码透明可控，无锁定风险</li>
           </ul>
-          <button type="button" class="btn btn-ghost btn-block" data-focus-auth="1">了解双模式架构</button>
+          <button id="btnOpenArchModal" type="button" class="btn btn-ghost btn-block">了解双模式架构</button>
         </div>
       </div>
     </section>
@@ -433,7 +460,7 @@
         </div>
       </div>
       <footer class="landing-footer">
-        <span>文枢 v2.6.5 · MIT License</span>
+        <span>文枢 v2.6.6 · MIT License</span>
         <span class="muted">OpenAlex · Crossref · Semantic Scholar · GB/T 7714-2015 · <button id="btnOpenLegalFooter" type="button" class="link-btn">学术诚信与隐私声明</button></span>
       </footer>
     </section>
@@ -1839,6 +1866,39 @@
     </div>
   </div>
 
+  <!-- 双模式架构说明弹窗 -->
+  <div id="modalArchInfo" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="archModalTitle">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3 id="archModalTitle">🧩 双模式架构说明</h3>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalArchInfo">✕</button>
+      </div>
+      <div class="arch-modal-grid">
+        <div class="arch-col card">
+          <div class="pill">部署架构</div>
+          <h4>Local 单机私有 vs Web 公网多用户</h4>
+          <ul class="arch-list">
+            <li><strong>Local 本地模式：</strong>SQLite WAL 单文件存储，免登录即用；可直连本机 Ollama / vLLM 或任意兼容接口，数据与密钥完全留在本机。</li>
+            <li><strong>Web 公网模式：</strong>PostgreSQL + Redis + ARQ 异步队列 + Nginx；支持邮箱验证码注册、JWT 会话隔离、Fernet 加密 BYOK 与原子积分账本。</li>
+          </ul>
+        </div>
+        <div class="arch-col card">
+          <div class="pill pill-ok">协作协议</div>
+          <h4>Mode A 内置智能体 vs Mode B 外部协作</h4>
+          <ul class="arch-list">
+            <li><strong>Mode A（全自动）：</strong>内置五阶段状态机（规划 → 文献 → 并发写作 → 审稿 → 统合），自动断流保护、SSE 实时推送与差异备份。</li>
+            <li><strong>Mode B（开放协议）：</strong>零 API Key 也能用。一键导出结构化任务 Prompt，交由任意外部对话模型或 Agent 执行，通过网页或 PAT 令牌回填落库。</li>
+          </ul>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12.5px;margin:14px 0 0">两种部署与两种协作模式可自由组合；同一套文稿数据、真实文献库与高校级 Word 排版引擎完全共享。</p>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="modalArchInfo">关闭</button>
+        <button id="btnArchGoAuth" type="button" class="btn btn-primary">前往登录 / 注册 →</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Unified Non-Blocking Confirm / Prompt Dialog -->
   <div id="modalDialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
     <div class="modal-card modal-dialog-card">
@@ -1861,8 +1921,8 @@
   <div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
 
   <div id="toast" class="toast"></div>
-  <script src="/js/utils.js?v=2.6.5"></script>
-  <script type="module" src="/js/app.js?v=2.6.5"></script>
-  <script src="/js/motion.js?v=2.6.5"></script>
+  <script src="/js/utils.js?v=2.6.6"></script>
+  <script type="module" src="/js/app.js?v=2.6.6"></script>
+  <script src="/js/motion.js?v=2.6.6"></script>
 </body>
 </html>

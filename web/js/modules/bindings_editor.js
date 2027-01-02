@@ -175,11 +175,17 @@ export function bindEditorAndExportEvents(ctx) {
         if ($('#seAutoSave')?.checked) autoSaveSectionDebounced();
       });
     });
-    $('#seContent').addEventListener('input', () => {
-      const val = $('#seContent').value;
-      $('#seCharCount').textContent = `${countChars(val)} 字`;
-      markSecDirty();
+    const refreshPreviewDebounced = (U.debounce ? U.debounce : (fn) => fn)(() => {
       refreshEditorPreview();
+    }, 180);
+    const updateCharCountDebounced = (U.debounce ? U.debounce : (fn) => fn)(() => {
+      const el = $('#seContent');
+      if (el && $('#seCharCount')) $('#seCharCount').textContent = `${countChars(el.value)} 字`;
+    }, 80);
+    $('#seContent').addEventListener('input', () => {
+      markSecDirty();
+      updateCharCountDebounced();
+      refreshPreviewDebounced();
       if ($('#seAutoSave')?.checked) autoSaveSectionDebounced();
     });
     const saveCurrentSection = async (silent = false) => {

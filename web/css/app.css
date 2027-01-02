@@ -210,26 +210,20 @@ code {
   height: 52vh;
   min-height: 360px;
   background:
-    radial-gradient(ellipse 36% 62% at calc(24% + var(--aurora-x)) 24%, var(--aurora-a) 0%, transparent 72%),
-    radial-gradient(ellipse 34% 58% at calc(54% - var(--aurora-x) * 0.7) 18%, var(--aurora-b) 0%, transparent 74%),
-    radial-gradient(ellipse 32% 54% at calc(78% + var(--aurora-x) * 0.5) 28%, var(--aurora-c) 0%, transparent 72%);
-  filter: blur(74px);
+    radial-gradient(ellipse 40% 66% at 24% 24%, var(--aurora-a) 0%, transparent 72%),
+    radial-gradient(ellipse 38% 62% at 54% 18%, var(--aurora-b) 0%, transparent 74%),
+    radial-gradient(ellipse 36% 58% at 78% 28%, var(--aurora-c) 0%, transparent 72%);
   mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.7) 52%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.7) 52%, transparent 100%);
-  animation: auroraSway 18s ease-in-out infinite alternate;
+  animation: auroraSway 24s ease-in-out infinite alternate;
   will-change: transform;
 }
 .ambient-grain {
-  position: absolute;
-  inset: 0;
-  opacity: var(--grain-opacity);
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 180px 180px;
-  mix-blend-mode: overlay;
+  display: none;
 }
 @keyframes auroraSway {
-  0% { transform: translate3d(-1.5%, 0, 0) scaleY(1); }
-  100% { transform: translate3d(1.5%, 14px, 0) scaleY(1.08); }
+  0% { transform: translate3d(-1%, 0, 0); }
+  100% { transform: translate3d(1%, 8px, 0); }
 }
 
 /* Keep app shell above ambient background */
@@ -293,9 +287,9 @@ code {
    ========================================================================== */
 .topbar {
   height: 62px;
-  background: var(--surface);
-  backdrop-filter: blur(18px) saturate(165%);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  background: var(--surface-strong);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -345,8 +339,7 @@ code {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  backdrop-filter: blur(10px);
-  transition: all 0.25s var(--ease-spring);
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
 }
 .badge::before {
   content: "";
@@ -368,9 +361,7 @@ code {
   min-height: calc(100vh - 62px);
 }
 .sidebar {
-  background: var(--surface);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  background: var(--surface-solid);
   border-right: 1px solid var(--border);
   padding: 18px 14px;
   display: flex;
@@ -473,9 +464,7 @@ code {
 .welcome-card {
   max-width: 820px;
   width: 100%;
-  background: var(--surface);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  background: var(--surface-strong);
   border: 1px solid var(--border);
   border-radius: 24px;
   padding: 46px 40px 42px;
@@ -500,14 +489,12 @@ code {
   position: relative;
   overflow: hidden;
 }
-/* ShinyText metallic sheen sweep */
+/* Subtle static sheen accent without idle infinite repaint */
 .hero-eyebrow::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.24) 50%, transparent 75%);
-  background-size: 220% 100%;
-  animation: shinySweep 4.2s ease-in-out infinite;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.1) 50%, transparent 70%);
   pointer-events: none;
 }
 @keyframes shinySweep {
@@ -703,9 +690,7 @@ code {
    Pipeline Bar (Fluid 5-Stage Progress Track)
    ========================================================================== */
 .pipeline-bar {
-  background: var(--surface);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  background: var(--surface-strong);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 13px 15px;
@@ -765,8 +750,6 @@ code {
   position: relative;
   margin-top: 14px;
   background: var(--console-bg);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
   color: var(--console-text);
   border-radius: var(--radius);
   overflow: hidden;
@@ -861,9 +844,7 @@ code {
   margin-top: 16px;
   padding: 5px;
   border-radius: 12px;
-  background: var(--surface);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: var(--surface-strong);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
   overflow-x: auto;
@@ -910,15 +891,14 @@ code {
    Cards, Sub-cards & Form Controls
    ========================================================================== */
 .card {
-  background: var(--surface);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  background: var(--surface-strong);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 18px 20px;
   box-shadow: var(--shadow);
   margin-bottom: 16px;
-  transition: border-color 0.28s ease, box-shadow 0.28s ease, background-color 0.3s ease;
+  contain: layout style;
+  transition: border-color 0.22s ease, box-shadow 0.22s ease;
 }
 .card:hover { border-color: var(--border-strong); }
 .sub-card {
@@ -1168,9 +1148,9 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 .modal {
   position: fixed;
   inset: 0;
-  background: rgba(3, 6, 14, 0.62);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(3, 6, 14, 0.68);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1245,13 +1225,12 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 /* ==========================================================================
    Toast (Spring Floating Pill)
    ========================================================================== */
+.proj-item, .sec-nav-item, .ref-card { contain: layout style; }
 .toast {
   position: fixed;
   bottom: 24px;
   right: 24px;
-  background: var(--surface-strong);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: var(--surface-solid);
   border: 1px solid var(--border-glow);
   color: var(--text);
   padding: 11px 18px;
@@ -1311,9 +1290,13 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   pointer-events: none;
-  opacity: 0.75;
-  animation: beamSpin 7s linear infinite;
+  opacity: 0.45;
+  transition: opacity 0.25s ease;
   z-index: 3;
+}
+.beam-card:hover::after {
+  opacity: 0.9;
+  animation: beamSpin 7s linear infinite;
 }
 @keyframes beamSpin {
   to { --beam-angle: 360deg; }
@@ -1344,11 +1327,16 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
   font-size: 13px;
 }
 .landing-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
   color: var(--muted);
   text-decoration: none;
-  transition: color 0.2s ease;
+  transition: color 0.2s ease, background 0.2s ease;
 }
-.landing-nav a:hover { color: var(--text); }
+.landing-nav a:hover { color: var(--text); background: var(--surface-2); }
 
 .hero-title {
   margin: 0 0 18px;
@@ -1390,9 +1378,7 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 .prompt-stage {
   border: 1px solid var(--border-strong);
   border-radius: 16px;
-  background: var(--surface);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background: var(--surface-strong);
   padding: 15px 18px;
   box-shadow: var(--shadow);
   max-width: 600px;
@@ -1441,8 +1427,8 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
   max-width: 420px;
   margin-left: auto;
   background: var(--surface-strong);
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--border-strong);
   border-radius: 22px;
   padding: 30px 26px;
@@ -1758,8 +1744,7 @@ mark.diff-add {
   bottom: -220px;
   height: 360px;
   border-radius: 50%;
-  background: radial-gradient(ellipse at 50% 35%, var(--aurora-a), var(--aurora-b) 42%, transparent 72%);
-  filter: blur(54px);
+  background: radial-gradient(ellipse at 50% 35%, var(--aurora-a), var(--aurora-b) 42%, transparent 74%);
   pointer-events: none;
   z-index: 0;
 }
@@ -1792,9 +1777,9 @@ mark.diff-add {
 .auth-card {
   width: 100%;
   max-width: 440px;
-  background: var(--surface);
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  background: var(--surface-strong);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--border-strong);
   border-radius: 22px;
   padding: 32px 28px;
@@ -1933,9 +1918,7 @@ mark.diff-add {
   margin-bottom: 12px;
   padding: 10px 14px;
   border-radius: 12px;
-  background: var(--surface);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--surface-strong);
   border: 1px solid var(--border-strong);
   border-left: 3px solid var(--primary);
   box-shadow: var(--shadow-sm);
@@ -2252,9 +2235,13 @@ mark.diff-add {
 }
 
 .link-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 8px;
   border: none;
+  border-radius: 6px;
   background: transparent;
-  padding: 0;
   color: var(--primary);
   font: inherit;
   font-size: 12px;
@@ -3076,6 +3063,7 @@ button.sec-nav-item {
 }
 
 @media (pointer: coarse) {
+  .landing-nav a, .link-btn { min-height: 40px; padding: 8px 10px; }
   .card::before, .card::after,
   .welcome-card::before, .welcome-card::after,
   .auth-card::before, .auth-card::after,
@@ -3083,6 +3071,83 @@ button.sec-nav-item {
   .stage-card::before, .stage-card::after,
   .metric::before, .metric::after,
   .stat-tile::before, .stat-tile::after { display: none; }
+}
+
+@media (max-width: 960px) {
+  .landing-nav a, .link-btn { min-height: 40px; padding: 8px 10px; }
+  .arch-modal-grid { grid-template-columns: 1fr; }
+}
+
+/* 启动失败 / 弱网断网重试界面与双模式架构弹窗 */
+.boot-error-view {
+  min-height: calc(100vh - 84px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 16px;
+}
+.boot-error-card {
+  width: 100%;
+  max-width: 460px;
+  padding: 32px 28px;
+  text-align: center;
+}
+.boot-error-ico {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 14px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+}
+.boot-error-card h2 {
+  margin: 0 0 10px;
+  font-size: 20px;
+  color: var(--text);
+}
+.boot-error-card p {
+  margin: 0 0 20px;
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+.boot-error-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.boot-retry-cd {
+  margin-top: 14px;
+  font-size: 12px;
+}
+.arch-modal-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.arch-col {
+  padding: 16px;
+  background: var(--surface-2);
+}
+.arch-col h4 {
+  margin: 10px 0 8px;
+  font-size: 15px;
+  color: var(--text);
+}
+.arch-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-soft);
 }
 
 /* ==========================================================================

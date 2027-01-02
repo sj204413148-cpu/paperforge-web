@@ -1,11 +1,11 @@
-/* 文枢 v2.6.5 — 零构建原生 ES Module 主工作台入口 */
-import { createOnboardingModule } from './modules/onboarding.js?v=2.6.5';
-import { createLiteratureModule } from './modules/literature.js?v=2.6.5';
-import { createAccountAdminModule } from './modules/account_admin.js?v=2.6.5';
-import { createEditorToolsModule } from './modules/editor_tools.js?v=2.6.5';
-import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.5';
-import { createDialogModule } from './modules/dialog.js?v=2.6.5';
-import { createLandingModule } from './modules/landing.js?v=2.6.5';
+/* 文枢 v2.6.6 — 零构建原生 ES Module 主工作台入口 */
+import { createOnboardingModule } from './modules/onboarding.js?v=2.6.6';
+import { createLiteratureModule } from './modules/literature.js?v=2.6.6';
+import { createAccountAdminModule } from './modules/account_admin.js?v=2.6.6';
+import { createEditorToolsModule } from './modules/editor_tools.js?v=2.6.6';
+import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.6';
+import { createDialogModule } from './modules/dialog.js?v=2.6.6';
+import { createLandingModule } from './modules/landing.js?v=2.6.6';
 
   'use strict';
 
@@ -133,18 +133,21 @@ import { createLandingModule } from './modules/landing.js?v=2.6.5';
   }
 
   const {
-    uiConfirm, uiPrompt, uiChoice, cancel: cancelDialog, bind: bindDialogEvents, focusFirstControl,
+    uiConfirm, uiPrompt, uiChoice, cancel: cancelDialog, bind: bindDialogEvents, onModalOpened, onModalClosed,
   } = createDialogModule({ $, $$, S, closeOnboarding: (v) => closeOnboarding(v) });
 
   function openModal(id) {
     const el = $('#' + id);
     if (!el) return;
     el.classList.remove('hidden');
-    if (id !== 'modalDialog') focusFirstControl(el);
+    if (id !== 'modalDialog') onModalOpened(el);
   }
   function closeModal(id) {
     if (id === 'modalDialog') { cancelDialog(); return; }
-    $('#' + id)?.classList.add('hidden');
+    const el = $('#' + id);
+    if (!el || el.classList.contains('hidden')) return;
+    el.classList.add('hidden');
+    onModalClosed(el);
   }
 
   function fillSelect(el, items, selectedVal) {
@@ -295,22 +298,20 @@ import { createLandingModule } from './modules/landing.js?v=2.6.5';
     maybeAutoOpenOnboarding();
   }
 
+  let _eventsBound = false;
   async function init() {
-    bindEvents();
-    await loadMeta();
-    if (isWeb()) {
-      if (S.meta?.authenticated === false) {
-        showAuthView();
-        return;
+    if (!_eventsBound) { bindEvents(); _eventsBound = true; }
+    try {
+      hideBootError();
+      await loadMeta();
+      if (isWeb()) {
+        if (S.meta?.authenticated === false) { showAuthView(); return; }
+        try { await refreshMe(); } catch { showAuthView(); return; }
       }
-      try {
-        await refreshMe();
-      } catch {
-        showAuthView();
-        return;
-      }
+      await bootWorkspace();
+    } catch (err) {
+      showBootError(err, () => init());
     }
-    await bootWorkspace();
   }
 
   async function loadMeta() {
@@ -1210,8 +1211,8 @@ import { createLandingModule } from './modules/landing.js?v=2.6.5';
   const {
     refreshEditorPreview, renderExportChecklistAndHistory, openModeB, submitModeB,
   } = createEditorToolsModule(_ctx);
-  const { syncLandingState, bindAuthForms } = createLandingModule({
-    S, $, $$, api, toast, isWeb, showAppShell, bootWorkspace, switchTab,
+  const { syncLandingState, bindAuthForms, showBootError, hideBootError } = createLandingModule({
+    S, $, $$, api, toast, isWeb, showAppShell, bootWorkspace, switchTab, openModal, closeModal,
   });
   let doExport = async () => {};
 
@@ -1224,7 +1225,7 @@ import { createLandingModule } from './modules/landing.js?v=2.6.5';
       m.addEventListener('click', (e) => {
         if (e.target !== m || m.id === 'modalDialog') return;
         if (m.id === 'modalOnboarding') closeOnboarding(false);
-        else m.classList.add('hidden');
+        else closeModal(m.id);
       });
     });
 

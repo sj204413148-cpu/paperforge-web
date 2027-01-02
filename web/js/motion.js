@@ -75,100 +75,77 @@
     }, { passive: true });
   }
 
-  /* ================================================================ 3. Lerp Spotlight + Proximity Glow + Aurora Parallax + Tilt */
-  let pointerX = -9999;
-  let pointerY = -9999;
-  let smoothX = -9999;
-  let smoothY = -9999;
-  let flare = 0;
-  let rafRunning = false;
-  let lastMoveTime = 0;
+  /* ================================================================ 3. Lightweight Active-Card Spotlight + Subtle Tilt */
+  let activeCard = null;
+  let activeTilt = null;
+  let pendingEvt = null;
+  let pointerRaf = 0;
 
-  function tickPointerFX() {
-    const dx = pointerX - smoothX;
-    const dy = pointerY - smoothY;
-    smoothX += dx * SMOOTHING;
-    smoothY += dy * SMOOTHING;
-    flare *= 0.86;
-
-    if (!isReduced() && pointerX >= 0) {
-      const ratio = (smoothX / Math.max(1, window.innerWidth) - 0.5) * 68;
-      document.documentElement.style.setProperty('--aurora-x', `${ratio.toFixed(1)}px`);
-    }
-
-    const cards = document.querySelectorAll(SPOTLIGHT_SEL);
-    cards.forEach((el) => {
-      if (el.offsetParent === null) return;
-      const r = el.getBoundingClientRect();
-      if (r.bottom < -PROXIMITY || r.top > window.innerHeight + PROXIMITY) return;
-
-      const cx = Math.max(r.left, Math.min(smoothX, r.right));
-      const cy = Math.max(r.top, Math.min(smoothY, r.bottom));
-      const dist = Math.hypot(smoothX - cx, smoothY - cy);
-      const inside = dist === 0;
-
-      if (inside || dist <= PROXIMITY) {
-        el.style.setProperty('--mx', `${(smoothX - r.left).toFixed(1)}px`);
-        el.style.setProperty('--my', `${(smoothY - r.top).toFixed(1)}px`);
-        const proxAlpha = inside ? 0.72 : Math.max(0, 1 - dist / PROXIMITY) * 0.52;
-        el.style.setProperty('--b-alpha', proxAlpha.toFixed(3));
-        el.style.setProperty('--spot-alpha', inside ? '1' : '0');
-        el.style.setProperty('--flare', inside ? flare.toFixed(3) : '0');
-      } else {
-        el.style.setProperty('--b-alpha', '0');
-        el.style.setProperty('--spot-alpha', '0');
-        el.style.setProperty('--flare', '0');
-      }
-    });
-
-    const stillMoving = Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35 || flare > 0.02 || (performance.now() - lastMoveTime < 120);
-    if (stillMoving) requestAnimationFrame(tickPointerFX);
-    else rafRunning = false;
+  function clearCardFX(el) {
+    if (!el) return;
+    el.style.setProperty('--b-alpha', '0');
+    el.style.setProperty('--spot-alpha', '0');
+    el.style.setProperty('--flare', '0');
   }
 
-  function kickFX() {
-    if (!rafRunning) {
-      rafRunning = true;
-      requestAnimationFrame(tickPointerFX);
+  function applyPointerFrame() {
+    pointerRaf = 0;
+    const e = pendingEvt;
+    pendingEvt = null;
+    if (!e) return;
+
+    const card = e.target?.closest?.(SPOTLIGHT_SEL) || null;
+    if (card !== activeCard) {
+      clearCardFX(activeCard);
+      activeCard = card;
+    }
+    if (card) {
+      const r = card.getBoundingClientRect();
+      card.style.setProperty('--mx', `${(e.clientX - r.left).toFixed(1)}px`);
+      card.style.setProperty('--my', `${(e.clientY - r.top).toFixed(1)}px`);
+      card.style.setProperty('--b-alpha', '0.72');
+      card.style.setProperty('--spot-alpha', '1');
+      if (!isReduced()) {
+        const tiltEl = card.matches(TILT_SEL) ? card : null;
+        if (tiltEl !== activeTilt) {
+          if (activeTilt) activeTilt.style.transform = '';
+          activeTilt = tiltEl;
+        }
+        if (tiltEl) {
+          const px = (e.clientX - r.left) / Math.max(1, r.width) - 0.5;
+          const py = (e.clientY - r.top) / Math.max(1, r.height) - 0.5;
+          const maxDeg = tiltEl.classList.contains('auth-card') ? 2.0 : 3.0;
+          tiltEl.style.transform = `perspective(900px) rotateX(${(-py * maxDeg * 2).toFixed(2)}deg) rotateY(${(px * maxDeg * 2).toFixed(2)}deg) translateZ(2px)`;
+        }
+      }
+    } else if (activeTilt) {
+      activeTilt.style.transform = '';
+      activeTilt = null;
     }
   }
 
   function initPointerFX() {
+    if (!isFinePointer()) return;
     document.addEventListener('pointermove', (e) => {
-      if (e.pointerType !== 'mouse' || !isFinePointer()) return;
-      if (smoothX < -5000) { smoothX = e.clientX; smoothY = e.clientY; }
-      pointerX = e.clientX;
-      pointerY = e.clientY;
-      lastMoveTime = performance.now();
-      kickFX();
-
-      if (!isReduced()) {
-        const tiltEl = e.target?.closest?.(TILT_SEL);
-        if (tiltEl) {
-          const r = tiltEl.getBoundingClientRect();
-          const px = (e.clientX - r.left) / Math.max(1, r.width) - 0.5;
-          const py = (e.clientY - r.top) / Math.max(1, r.height) - 0.5;
-          const maxDeg = tiltEl.classList.contains('auth-card') ? 2.4 : 3.6;
-          tiltEl.style.transform = `perspective(900px) rotateX(${(-py * maxDeg * 2).toFixed(2)}deg) rotateY(${(px * maxDeg * 2).toFixed(2)}deg) translateZ(2px)`;
-        }
-      }
+      if (e.pointerType !== 'mouse') return;
+      pendingEvt = e;
+      if (!pointerRaf) pointerRaf = requestAnimationFrame(applyPointerFrame);
     }, { passive: true });
 
     document.addEventListener('pointerdown', (e) => {
-      if (e.pointerType !== 'mouse' || !isFinePointer() || isReduced()) return;
-      flare = 1.0;
-      lastMoveTime = performance.now();
-      kickFX();
+      if (e.pointerType !== 'mouse' || isReduced()) return;
+      const card = e.target?.closest?.(SPOTLIGHT_SEL);
+      if (card) {
+        card.style.setProperty('--flare', '0.85');
+        setTimeout(() => card.style.setProperty('--flare', '0'), 220);
+      }
     }, { passive: true });
 
-    if (!isReduced()) {
-      document.addEventListener('pointerout', (e) => {
-        const tiltEl = e.target?.closest?.(TILT_SEL);
-        if (!tiltEl) return;
-        const to = e.relatedTarget;
-        if (!to || !tiltEl.contains(to)) tiltEl.style.transform = '';
-      }, { passive: true });
-    }
+    document.addEventListener('pointerleave', () => {
+      clearCardFX(activeCard);
+      activeCard = null;
+      if (activeTilt) { activeTilt.style.transform = ''; activeTilt = null; }
+    }, { passive: true });
   }
 
   /* ================================================================ 4. BlurText Hero Titles */
@@ -327,10 +304,17 @@
   function initScrollReveal() {
     const items = [...document.querySelectorAll('[data-reveal]')];
     if (!items.length) return;
+    let remaining = items.length;
+    let onScrollSweep = null;
     const revealItem = (el) => {
       if (el.classList.contains('is-revealed')) return;
       el.classList.add('is-revealed');
       el.querySelectorAll('[data-count]').forEach(animateCounter);
+      remaining -= 1;
+      if (remaining <= 0 && onScrollSweep) {
+        window.removeEventListener('scroll', onScrollSweep);
+        window.removeEventListener('pf:ui-updated', onScrollSweep);
+      }
     };
     if (isReduced() || !('IntersectionObserver' in window)) {
       items.forEach(revealItem);
@@ -357,9 +341,10 @@
         }
       });
     };
+    onScrollSweep = () => requestAnimationFrame(sweep);
     sweep();
-    window.addEventListener('scroll', () => requestAnimationFrame(sweep), { passive: true });
-    window.addEventListener('pf:ui-updated', () => requestAnimationFrame(sweep));
+    window.addEventListener('scroll', onScrollSweep, { passive: true });
+    window.addEventListener('pf:ui-updated', onScrollSweep);
   }
 
   function initHeroTyping() {
@@ -373,8 +358,19 @@
     let si = 0;
     let ci = samples[0].length;
     let deleting = true;
+    let timer = 0;
+
+    const isVisible = () => {
+      if (document.hidden) return false;
+      const av = document.getElementById('authView');
+      return !!(av && !av.classList.contains('hidden'));
+    };
 
     function loop() {
+      if (!isVisible()) {
+        timer = setTimeout(loop, 1500);
+        return;
+      }
       const full = samples[si];
       if (deleting) {
         ci -= 1;
@@ -382,22 +378,25 @@
         if (ci <= 0) {
           deleting = false;
           si = (si + 1) % samples.length;
-          setTimeout(loop, 360);
+          timer = setTimeout(loop, 360);
           return;
         }
-        setTimeout(loop, 28);
+        timer = setTimeout(loop, 32);
       } else {
         ci += 1;
         el.textContent = full.slice(0, ci);
         if (ci >= full.length) {
           deleting = true;
-          setTimeout(loop, 2400);
+          timer = setTimeout(loop, 2400);
           return;
         }
-        setTimeout(loop, 56);
+        timer = setTimeout(loop, 58);
       }
     }
-    setTimeout(loop, 2200);
+    window.addEventListener('pf:ui-updated', () => {
+      if (isVisible()) { clearTimeout(timer); timer = setTimeout(loop, 600); }
+    });
+    timer = setTimeout(loop, 2200);
   }
 
   function initScannerStage() {
@@ -405,8 +404,11 @@
     const range = document.getElementById('scannerRange');
     if (!stage || !range) return;
     let userActive = false;
+    let inViewport = false;
     let dir = 1;
     let pos = 50;
+    let rafId = 0;
+    let last = 0;
 
     const setPos = (val) => {
       pos = Math.max(8, Math.min(92, val));
@@ -419,37 +421,66 @@
       }
     };
 
+    const canRun = () => {
+      if (isReduced() || userActive || !inViewport || document.hidden) return false;
+      const authView = document.getElementById('authView');
+      return !!(authView && !authView.classList.contains('hidden'));
+    };
+
+    const stopLoop = () => {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    };
+
+    const auto = (now) => {
+      rafId = 0;
+      if (!canRun()) return;
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      pos += dir * dt * 11;
+      if (pos >= 76) dir = -1;
+      if (pos <= 24) dir = 1;
+      setPos(pos);
+      rafId = requestAnimationFrame(auto);
+    };
+
+    const syncLoop = () => {
+      if (canRun()) {
+        if (!rafId) {
+          last = performance.now();
+          rafId = requestAnimationFrame(auto);
+        }
+      } else {
+        stopLoop();
+      }
+    };
+
     range.addEventListener('input', () => {
-      userActive = true;
+      userActive = true; stopLoop();
       setPos(Number(range.value) || 50);
     });
-    stage.addEventListener('pointerenter', () => { userActive = true; });
-    stage.addEventListener('pointerleave', () => { userActive = false; });
-    stage.addEventListener('focusin', () => { userActive = true; });
-    stage.addEventListener('focusout', () => { userActive = false; });
+    stage.addEventListener('pointerenter', () => { userActive = true; stopLoop(); });
+    stage.addEventListener('pointerleave', () => { userActive = false; syncLoop(); });
+    stage.addEventListener('focusin', () => { userActive = true; stopLoop(); });
+    stage.addEventListener('focusout', () => { userActive = false; syncLoop(); });
     document.querySelectorAll('[data-scan-preset]').forEach((b) => {
       b.addEventListener('click', () => {
-        userActive = true;
+        userActive = true; stopLoop();
         setPos(Number(b.dataset.scanPreset) || 50);
       });
     });
 
-    if (!isReduced()) {
-      let last = performance.now();
-      const auto = (now) => {
-        const dt = Math.min(0.1, (now - last) / 1000);
-        last = now;
-        const authView = document.getElementById('authView');
-        if (!userActive && authView && !authView.classList.contains('hidden')) {
-          pos += dir * dt * 11;
-          if (pos >= 76) dir = -1;
-          if (pos <= 24) dir = 1;
-          setPos(pos);
-        }
-        requestAnimationFrame(auto);
-      };
-      requestAnimationFrame(auto);
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver((entries) => {
+        inViewport = !!entries[0]?.isIntersecting;
+        syncLoop();
+      }, { threshold: 0.05 });
+      io.observe(stage);
+    } else {
+      inViewport = true;
     }
+    document.addEventListener('visibilitychange', syncLoop);
+    window.addEventListener('pf:ui-updated', syncLoop);
+    syncLoop();
   }
 
   function initAuthFocusLinks() {

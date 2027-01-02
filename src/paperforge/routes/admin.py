@@ -83,31 +83,68 @@ async def admin_test_platform_llm(
         raise HTTPException(400, f"无效的阶段名称：{test_stage}")
 
     saved = billing.get_effective_platform_llm_config()
-    primary_url = str(saved.get("llm_base_url") or "").strip()
-    primary_key = str(saved.get("llm_api_key") or "").strip()
-    primary_model = str(saved.get("llm_model") or "deepseek-chat").strip()
-    primary_fmt = normalize_api_format(saved.get("llm_api_format"))
+    saved_primary_url = str(saved.get("llm_base_url") or "").strip()
+    saved_primary_key = str(saved.get("llm_api_key") or "").strip()
+    saved_primary_model = str(saved.get("llm_model") or "deepseek-chat").strip()
+    saved_primary_fmt = normalize_api_format(saved.get("llm_api_format"))
 
-    if test_stage:
+    if body.use_form_config:
+        if test_stage:
+            st_saved = (saved.get("stage_configs") or {}).get(test_stage) or {}
+            saved_st_url = str(st_saved.get("base_url") or "").strip()
+            saved_st_key = str(st_saved.get("api_key") or "").strip()
+            eff_primary_url = (body.primary_base_url.strip() or saved_primary_url).strip()
+            eff_primary_model = (body.primary_model.strip() or saved_primary_model).strip()
+            eff_primary_fmt = normalize_api_format(body.primary_api_format.strip() or saved_primary_fmt)
+            eff_primary_key = body.primary_api_key.strip()
+            if not eff_primary_key and not body.primary_clear_api_key and saved_primary_key:
+                if not saved_primary_url or _url_origin(eff_primary_url) == _url_origin(saved_primary_url):
+                    eff_primary_key = saved_primary_key
+
+            st_url_raw = body.base_url.strip()
+            base_url = st_url_raw or eff_primary_url
+            eff_model = (body.llm_model.strip() or eff_primary_model).strip()
+            eff_fmt = normalize_api_format(body.api_format.strip()) if body.api_format.strip() else eff_primary_fmt
+
+            api_key = body.api_key.strip()
+            if not api_key and not body.clear_api_key and st_url_raw and saved_st_key:
+                if saved_st_url and _url_origin(st_url_raw) == _url_origin(saved_st_url):
+                    api_key = saved_st_key
+            if not api_key and eff_primary_key:
+                if not st_url_raw or _url_origin(st_url_raw) == _url_origin(eff_primary_url):
+                    api_key = eff_primary_key
+            if not base_url or not api_key:
+                raise HTTPException(400, f"阶段 {test_stage} 缺少 API Base URL 或独立 API Key（独立地址不复用主密钥）")
+        else:
+            base_url = (body.base_url.strip() or saved_primary_url).strip()
+            api_key = body.api_key.strip()
+            if not api_key and not body.clear_api_key and saved_primary_key:
+                if not saved_primary_url or _url_origin(base_url) == _url_origin(saved_primary_url):
+                    api_key = saved_primary_key
+            if not base_url or not api_key:
+                raise HTTPException(400, "请先填写平台主接口 Base URL 与 API Key")
+            eff_model = (body.llm_model.strip() or saved_primary_model).strip()
+            eff_fmt = normalize_api_format(body.api_format.strip() or saved_primary_fmt)
+    elif test_stage:
         st_saved = (saved.get("stage_configs") or {}).get(test_stage) or {}
         st_url_raw = body.base_url.strip() or str(st_saved.get("base_url") or "").strip()
-        base_url = st_url_raw or primary_url
+        base_url = st_url_raw or saved_primary_url
         api_key = body.api_key.strip() or str(st_saved.get("api_key") or "").strip()
-        if not api_key and primary_key:
-            if not st_url_raw or _url_origin(st_url_raw) == _url_origin(primary_url):
-                api_key = primary_key
+        if not api_key and saved_primary_key:
+            if not st_url_raw or _url_origin(st_url_raw) == _url_origin(saved_primary_url):
+                api_key = saved_primary_key
         if not base_url or not api_key:
             raise HTTPException(400, f"阶段 {test_stage} 缺少 API Base URL 或独立 API Key（独立地址不复用主密钥）")
-        eff_model = (body.llm_model.strip() or str(st_saved.get("model") or "") or str((saved.get("stage_models") or {}).get(test_stage) or "") or primary_model).strip()
+        eff_model = (body.llm_model.strip() or str(st_saved.get("model") or "") or str((saved.get("stage_models") or {}).get(test_stage) or "") or saved_primary_model).strip()
         fmt_raw = (body.api_format.strip() or str(st_saved.get("api_format") or "")).strip()
-        eff_fmt = normalize_api_format(fmt_raw) if fmt_raw else primary_fmt
+        eff_fmt = normalize_api_format(fmt_raw) if fmt_raw else saved_primary_fmt
     else:
-        base_url = (body.base_url.strip() or primary_url).strip()
-        api_key = (body.api_key.strip() or primary_key).strip()
+        base_url = (body.base_url.strip() or saved_primary_url).strip()
+        api_key = (body.api_key.strip() or saved_primary_key).strip()
         if not base_url or not api_key:
             raise HTTPException(400, "请先填写平台主接口 Base URL 与 API Key")
-        eff_model = (body.llm_model.strip() or primary_model).strip()
-        eff_fmt = normalize_api_format(body.api_format.strip() or primary_fmt)
+        eff_model = (body.llm_model.strip() or saved_primary_model).strip()
+        eff_fmt = normalize_api_format(body.api_format.strip() or saved_primary_fmt)
 
     cfg = {
         "llm_base_url": base_url,
