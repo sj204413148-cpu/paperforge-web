@@ -157,7 +157,7 @@ def _sanitize_plan_dict(data: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             words = 600
         chapters.append({
-            "level": max(1, min(3, level)),
+            "level": max(1, min(4, level)),
             "heading": heading[:120],
             "words": max(100, min(10000, words)),
             "intent": str(ch.get("intent") or "")[:300],
@@ -437,6 +437,64 @@ def sync_citations_after_ref_change(
 
 
 # ------------------------------------------------------------------ Stage 2: Literature
+def _parse_criteria_filters(keep_criteria: str, drop_criteria: str) -> dict[str, Any]:
+    """Extract executable filters (year/lang/include & exclude kinds) from free-text criteria."""
+    import datetime as _dt
+
+    keep = (keep_criteria or "").strip()
+    drop = (drop_criteria or "").strip()
+    flt: dict[str, Any] = {
+        "year_from": None,
+        "lang": None,
+        "include_kinds": [],
+        "exclude_kinds": [],
+    }
+    now_year = _dt.date.today().year
+    ym = re.search(r"((?:19|20)\d{2})\s*年?(?:以后|以来|之后|及以后|\+)", keep)
+    if ym:
+        flt["year_from"] = int(ym.group(1))
+    else:
+        rm = re.search(r"近\s*(\d{1,2})\s*年", keep)
+        if rm:
+            flt["year_from"] = now_year - int(rm.group(1))
+
+    if re.search(r"(仅|只|限定).{0,4}中文|中文期刊", keep) and "英文" not in keep:
+        flt["lang"] = "zh"
+    elif re.search(r"(仅|只|限定).{0,4}(英文|外文)", keep) and "中文" not in keep:
+        flt["lang"] = "en"
+
+    if re.search(r"(仅|只|限定).{0,4}期刊", keep):
+        flt["include_kinds"].append("学术期刊")
+
+    for kw, kind_lbl in [
+        ("会议", "会议论文"),
+        ("预印本", "预印本"),
+        ("学位论文", "学位论文"),
+        ("硕士论文", "学位论文"),
+        ("数据集", "数据集"),
+        ("报纸", "报纸"),
+        ("专利", "专利"),
+    ]:
+        if re.search(rf"(排除|剔除|不要|不含|拒绝).{{0,6}}{kw}", drop) or re.search(rf"(排除|剔除|不要|不含).{{0,6}}{kw}", keep):
+            flt["exclude_kinds"].append(kind_lbl)
+    flt["exclude_kinds"] = list(dict.fromkeys(flt["exclude_kinds"]))
+    return flt
+
+
+def _matches_criteria(ref: dict[str, Any], flt: dict[str, Any]) -> bool:
+    if flt.get("year_from"):
+        y_str = str(ref.get("year") or "")[:4]
+        if y_str.isdigit() and int(y_str) < int(flt["year_from"]):
+            return False
+    if flt.get("lang") and str(ref.get("lang") or "") != flt["lang"]:
+        return False
+    if flt.get("include_kinds") and str(ref.get("kind") or "") not in flt["include_kinds"]:
+        return False
+    if flt.get("exclude_kinds") and str(ref.get("kind") or "") in flt["exclude_kinds"]:
+        return False
+    return True
+
+
 async def run_literature_search(
     pid: str,
     queries: list[str],
@@ -447,10 +505,13 @@ async def run_literature_search(
     drop_criteria: str = "",
 ) -> dict[str, Any]:
     proj = _require_project(pid)
-    queries = list(dict.fromkeys(str(q).strip() for q in queries if str(q).strip()))[:10]
+    # Match planning prompt capacity (8 zh + 5 en = 13 queries)
+    queries = list(dict.fromkeys(str(q).strip() for q in queries if str(q).strip()))[:13]
     selected = storage.list_references(pid, selected_only=True)
+    applied_filters = _parse_criteria_filters(keep_criteria, drop_criteria)
     storage.update_project_meta(pid, {"literature": {
         "queries": queries, "keep_criteria": keep_criteria, "drop_criteria": drop_criteria,
+        "applied_filters": applied_filters,
         "searched_at": time.time(),
     }})
 
@@ -462,6 +523,7 @@ async def run_literature_search(
             "skipped": True,
             "reason": f"已有 {len(selected)} 篇用户选定文献（达到当前模板建议数 {min_refs} 篇），未自动补充（如需扩充请设置 respect_user_selection=false）。",
             "total": len(storage.list_references(pid)),
+            "applied_filters": applied_filters,
         }
     if not queries:
         raise ValueError("请提供至少一条检索式")
@@ -489,9 +551,12 @@ async def run_literature_search(
     ranked = scholar.rank_by_relevance(fresh, f"{proj.get('title', '')} {' '.join(queries)}", limit=len(fresh))
 
     quota = max(0, limit - len(selected))
-    added = selected_added = 0
+    added = selected_added = filtered_out = 0
     for r in ranked[: max(limit * 2, 40)]:
-        pick = selected_added < quota
+        eligible = _matches_criteria(r, applied_filters) and not scholar.is_ref_unverified(r)
+        if not eligible:
+            filtered_out += 1
+        pick = eligible and (selected_added < quota)
         storage.add_reference(pid, {**r, "selected": pick, "origin": r.get("origin") or "agent"})
         added += 1
         selected_added += int(pick)
@@ -499,10 +564,12 @@ async def run_literature_search(
     return {
         "added": added,
         "selected_added": selected_added,
+        "filtered_out": filtered_out,
+        "applied_filters": applied_filters,
         "skipped": False,
         "queries": queries,
         "total": len(storage.list_references(pid)),
-        "note": "按相关性自动勾选前若干篇，其余已入库但未勾选，可在文献库中调整。",
+        "note": "已按相关性及可执行筛选条件自动勾选前若干篇，其余已入库未勾选，可在文献库中调整。",
     }
 
 
@@ -776,7 +843,13 @@ def apply_edit(pid: str, sections_map: dict[str, str], abstract: dict[str, Any] 
 
 
 # ------------------------------------------------------------------ Prompts for external agents
-def stage_prompt(pid: str, stage: str, group_size: int = 2, only_empty: bool = False) -> dict[str, Any]:
+def stage_prompt(
+    pid: str,
+    stage: str,
+    group_size: int = 2,
+    only_empty: bool = False,
+    mode: str = "agent",
+) -> dict[str, Any]:
     proj = _require_project(pid)
     sections = storage.list_sections(pid)
     refs = storage.list_references(pid, selected_only=True)
@@ -795,10 +868,10 @@ def stage_prompt(pid: str, stage: str, group_size: int = 2, only_empty: bool = F
     elif stage == "review":
         if not any((s.get("content") or "").strip() for s in sections):
             raise ValueError("正文尚未写作")
-        out = prompts.build_review_prompt(proj, sections, quality_check(pid))
+        out = prompts.build_review_prompt(proj, sections, quality_check(pid), refs=refs)
     elif stage == "edit":
         review = (proj.get("meta") or {}).get("review") or {}
-        out = prompts.build_edit_stage_prompt(proj, sections, review, quality_check(pid), len(refs))
+        out = prompts.build_edit_stage_prompt(proj, sections, review, quality_check(pid), len(refs), mode=mode)
     else:
         raise ValueError(f"未知阶段：{stage}")
     out["submit_endpoint"] = base

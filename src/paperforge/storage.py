@@ -38,6 +38,7 @@ from .db_schema import (
     jobs,
     metadata,
     projects,
+    redemption_codes,
     references_,
     refresh_tokens,
     section_revisions,
@@ -216,11 +217,54 @@ def get_project(pid: str, user_id: str | None = None) -> dict[str, Any] | None:
     return _decode_project(r)
 
 
-def list_projects(limit: int = 100, user_id: str | None = None) -> list[dict[str, Any]]:
-    stmt = select(projects)
+def _project_filters(user_id: str | None = None, query: str = "", doc_type: str = "", status: str = "") -> list[Any]:
+    conds: list[Any] = []
     if user_id is not None:
-        stmt = stmt.where(projects.c.user_id == user_id)
-    stmt = stmt.order_by(projects.c.updated_at.desc()).limit(limit)
+        conds.append(projects.c.user_id == user_id)
+    q = (query or "").strip()
+    if q:
+        conds.append(projects.c.title.ilike(f"%{q}%"))
+    dt = (doc_type or "").strip()
+    if dt:
+        conds.append(projects.c.doc_type == dt)
+    st = (status or "").strip()
+    if st:
+        conds.append(projects.c.status == st)
+    return conds
+
+
+def count_projects(
+    user_id: str | None = None,
+    query: str = "",
+    doc_type: str = "",
+    status: str = "",
+) -> int:
+    conds = _project_filters(user_id=user_id, query=query, doc_type=doc_type, status=status)
+    stmt = select(func.count()).select_from(projects)
+    if conds:
+        stmt = stmt.where(and_(*conds))
+    with get_engine().connect() as conn:
+        return int(conn.execute(stmt).scalar() or 0)
+
+
+def list_projects(
+    limit: int = 100,
+    user_id: str | None = None,
+    *,
+    offset: int = 0,
+    query: str = "",
+    doc_type: str = "",
+    status: str = "",
+) -> list[dict[str, Any]]:
+    conds = _project_filters(user_id=user_id, query=query, doc_type=doc_type, status=status)
+    stmt = select(projects)
+    if conds:
+        stmt = stmt.where(and_(*conds))
+    stmt = (
+        stmt.order_by(projects.c.updated_at.desc())
+        .offset(max(0, int(offset)))
+        .limit(max(1, min(int(limit), 500)))
+    )
     with get_engine().connect() as conn:
         rows = conn.execute(stmt).fetchall()
     return [p for r in rows if (p := _decode_project(r)) is not None]
@@ -1097,6 +1141,142 @@ def list_credit_ledger(user_id: str, limit: int = 100) -> list[dict[str, Any]]:
             .limit(max(1, min(limit, 500)))
         ).fetchall()
     return [dict(r._mapping) for r in rows]
+
+
+# ------------------------------------------------------------------ Redemption Codes
+_REDEEM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _gen_redeem_code() -> str:
+    import secrets
+
+    def _chunk() -> str:
+        return "".join(secrets.choice(_REDEEM_ALPHABET) for _ in range(4))
+
+    return f"WS-{_chunk()}-{_chunk()}-{_chunk()}"
+
+
+def create_redemption_codes(
+    credits: int,
+    count: int = 1,
+    *,
+    created_by: str = "",
+    note: str = "",
+    expires_days: int | None = None,
+) -> list[dict[str, Any]]:
+    val = int(credits)
+    if val <= 0:
+        raise ValueError("兑换额度必须大于 0")
+    qty = max(1, min(int(count), 100))
+    ts = now()
+    exp = (ts + int(expires_days) * 86400) if expires_days else None
+    created: list[dict[str, Any]] = []
+    with get_engine().begin() as conn:
+        for _ in range(qty):
+            rid = new_id()
+            code = _gen_redeem_code()
+            for _retry in range(5):
+                exists = conn.execute(
+                    select(redemption_codes.c.id).where(redemption_codes.c.code == code)
+                ).fetchone()
+                if not exists:
+                    break
+                code = _gen_redeem_code()
+            conn.execute(
+                insert(redemption_codes).values(
+                    id=rid,
+                    code=code,
+                    credits=val,
+                    note=note.strip()[:120],
+                    created_by=created_by,
+                    used_by=None,
+                    used_at=None,
+                    expires_at=exp,
+                    created_at=ts,
+                )
+            )
+            created.append({
+                "id": rid,
+                "code": code,
+                "credits": val,
+                "note": note.strip()[:120],
+                "created_by": created_by,
+                "used_by": None,
+                "used_at": None,
+                "expires_at": exp,
+                "created_at": ts,
+            })
+    return created
+
+
+def list_redemption_codes(limit: int = 100) -> list[dict[str, Any]]:
+    with get_engine().connect() as conn:
+        rows = conn.execute(
+            select(redemption_codes)
+            .order_by(redemption_codes.c.created_at.desc())
+            .limit(max(1, min(int(limit), 500)))
+        ).fetchall()
+    return [dict(r._mapping) for r in rows]
+
+
+def redeem_code_atomic(user_id: str, raw_code: str) -> dict[str, Any]:
+    code = (raw_code or "").strip().upper()
+    if not code or len(code) < 6:
+        raise ValueError("请输入有效的兑换码")
+    ts = now()
+    with get_engine().begin() as conn:
+        cur = conn.execute(
+            update(redemption_codes)
+            .where(
+                and_(
+                    redemption_codes.c.code == code,
+                    redemption_codes.c.used_by.is_(None),
+                    (redemption_codes.c.expires_at.is_(None)) | (redemption_codes.c.expires_at >= ts),
+                )
+            )
+            .values(used_by=user_id, used_at=ts)
+        )
+        if cur.rowcount != 1:
+            raise ValueError("兑换码无效、已被使用或已过期")
+        rec = conn.execute(
+            select(redemption_codes).where(redemption_codes.c.code == code)
+        ).fetchone()
+        assert rec is not None
+        credits_added = int(rec._mapping["credits"])
+        urow = conn.execute(
+            select(users.c.credit_balance).where(users.c.id == user_id)
+        ).fetchone()
+        if not urow:
+            raise ValueError("用户不存在")
+        new_bal = int(urow[0] or 0) + credits_added
+        conn.execute(
+            update(users)
+            .where(users.c.id == user_id)
+            .values(credit_balance=new_bal, updated_at=ts)
+        )
+        reason = f"兑换码充值 ({code})"
+        if rec._mapping.get("note"):
+            reason += f" · {rec._mapping['note']}"
+        conn.execute(
+            insert(credit_ledger).values(
+                id=new_id(),
+                user_id=user_id,
+                project_id="",
+                job_id="",
+                delta=credits_added,
+                balance_after=new_bal,
+                reason=reason[:200],
+                model="",
+                prompt_tokens=0,
+                completion_tokens=0,
+                created_at=ts,
+            )
+        )
+        return {
+            "code": code,
+            "credits_added": credits_added,
+            "credit_balance": new_bal,
+        }
 
 
 # ------------------------------------------------------------------ Persistent Jobs & Events

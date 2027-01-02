@@ -326,8 +326,21 @@ class AgentRunner:
                     seconds=round(time.perf_counter() - t0, 1),
                     manifest=orchestrator.pipeline_manifest(self.pid),
                 )
+            credits_used = 0
+            balance_after = None
+            if self.billing_mode == "platform":
+                ledger_rows = storage.list_credit_ledger(self.user_id, limit=200)
+                credits_used = sum(-int(r["delta"]) for r in ledger_rows if r.get("job_id") == self.job_id and int(r.get("delta") or 0) < 0)
+                urow = storage.get_user_by_id(self.user_id)
+                balance_after = int(urow["credit_balance"]) if urow else 0
             storage.update_job(self.job_id, status="done", finished_at=time.time())
-            await event_bus.publish(self.job_id, "job_done", manifest=orchestrator.pipeline_manifest(self.pid))
+            await event_bus.publish(
+                self.job_id,
+                "job_done",
+                manifest=orchestrator.pipeline_manifest(self.pid),
+                credits_used=credits_used,
+                balance_after=balance_after,
+            )
         except (asyncio.CancelledError, JobCancelled):
             storage.update_job(self.job_id, status="cancelled", finished_at=time.time())
             await event_bus.publish(self.job_id, "job_cancelled", message="任务已取消")
@@ -489,7 +502,8 @@ class AgentRunner:
         if not any((s.get("content") or "").strip() for s in sections):
             raise RuntimeError("正文尚未写作，无法审稿")
         machine = orchestrator.quality_check(self.pid)
-        brief = prompts.build_review_prompt(proj, sections, machine)
+        refs = storage.list_references(self.pid, selected_only=True)
+        brief = prompts.build_review_prompt(proj, sections, machine, refs=refs)
         await self._agent_event(
             "review", "start", f"机器质检发现 {len(machine['issues'])} 项，开始深度审稿", prompt=brief["prompt"]
         )
@@ -508,13 +522,26 @@ class AgentRunner:
         machine = orchestrator.quality_check(self.pid)
         revised: list[str] = []
 
+        pending_revs: list[str] = []
         if self.client is not None and not self.quota_exhausted:
             grouped = orchestrator.issues_by_section(self.pid, review, machine)
             ref_count = len(storage.list_references(self.pid, selected_only=True))
-            targets = [
+            scoped_ids = set(self.options.get("section_ids") or [])
+            all_targets = [
                 s for s in storage.list_sections(self.pid)
                 if s["id"] in grouped and (s.get("content") or "").strip()
-            ][:MAX_REVISE_SECTIONS]
+                and (not scoped_ids or s["id"] in scoped_ids)
+            ]
+            if scoped_ids and not all_targets:
+                all_targets = [
+                    s for s in storage.list_sections(self.pid)
+                    if s["id"] in scoped_ids and (s.get("content") or "").strip()
+                ]
+                for s in all_targets:
+                    grouped.setdefault(s["id"], [{"type": "润色", "detail": "按审稿结论精修", "fix": "优化表达与论证衔接"}])
+            targets = all_targets[:MAX_REVISE_SECTIONS]
+            pending_revs = [s["id"] for s in all_targets[MAX_REVISE_SECTIONS:]]
+            storage.update_project_meta(self.pid, {"pending_revisions": pending_revs})
 
             async def _revise(sec: dict[str, Any]) -> None:
                 name = f"编辑·{sec['heading'][:12]}"
@@ -579,4 +606,4 @@ class AgentRunner:
             if has_body and self.client is None:
                 storage.update_project(self.pid, {"status": "ready"})
 
-        return {"revised": revised, "abstract": abstract_ok, **fin}
+        return {"revised": revised, "pending_revisions": pending_revs, "abstract": abstract_ok, **fin}

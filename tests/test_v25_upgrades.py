@@ -236,11 +236,13 @@ def test_figure_upload_isolation_latex_codeblock_docx_and_template_extract(monke
     doc = Document(BytesIO(dl.content))
     all_text = "\n".join(p.text for p in doc.paragraphs)
     all_table_text = "\n".join(c.text for t in doc.tables for r in t.rows for c in r.cells)
+    body_xml = doc.element.body.xml
     assert "图 1-1 系统架构图" in all_text
     assert len(doc.inline_shapes) >= 1
     assert "def hello():" in all_text
-    assert "≤" in all_table_text and "∑" in all_table_text and "(1-1)" in all_table_text
-    assert "α" in all_text and "$100" in all_text
+    assert "oMath" in body_xml and "<m:f>" in body_xml and "<m:nary>" in body_xml
+    assert "≤" in body_xml and "∑" in body_xml and "(1-1)" in all_table_text
+    assert "α" in body_xml and "$100" in all_text
 
     # Build a synthetic sample .docx and verify extract-docx API
     sample = Document()

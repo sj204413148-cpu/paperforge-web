@@ -344,6 +344,57 @@ def check_consistency(
 
     error_count = sum(1 for x in issues if x["severity"] == "error")
 
+    # 6. Structured pre-delivery checklist (blocking / recommended / manual checks)
+    meta = project.get("meta") or {}
+    abstract = meta.get("abstract") or {}
+    fields = meta.get("doc_fields") if isinstance(meta.get("doc_fields"), dict) else {}
+    doc_type = str(project.get("doc_type") or "毕业初稿")
+    blocking_items: list[str] = []
+    recommended_items: list[str] = []
+    if total_chars == 0:
+        blocking_items.append("正文为空，请至少完成一节内容后再导出")
+    for x in issues:
+        if x["severity"] == "error":
+            sec_tag = f"（{x['section']}）" if x.get("section") else ""
+            blocking_items.append(f"{x['detail']}{sec_tag}")
+        elif x["severity"] == "warning":
+            recommended_items.append(x["detail"])
+
+    if doc_type == "毕业初稿":
+        if not str(abstract.get("abstract_zh") or "").strip():
+            recommended_items.append("尚未填写中文摘要（定稿前建议补齐）")
+        if not str(abstract.get("abstract_en") or "").strip():
+            recommended_items.append("尚未填写英文摘要（Abstract）")
+
+    if tpl.get("school_name") == "贵州师范大学":
+        cover_labels = [
+            ("student_name", "姓名"),
+            ("student_id", "学号"),
+            ("advisor", "指导教师"),
+            ("college", "学院"),
+        ]
+        missing_cover = [lbl for k, lbl in cover_labels if not str(fields.get(k) or "").strip()]
+        if missing_cover:
+            recommended_items.append(f"封面关键信息待补齐：{'、'.join(missing_cover)}（可在导出前填写或在 Word 中补填）")
+
+    unverified_cnt = sum(
+        1 for r in refs
+        if not str(r.get("authors") or "").strip()
+        and (not str(r.get("year") or "").strip() or (not str(r.get("source") or "").strip() and not str(r.get("url") or "").strip()))
+    )
+    if unverified_cnt:
+        recommended_items.append(f"已选文献中有 {unverified_cnt} 条题录要素不全（待核验），请核对作者、年份与出版来源")
+
+    delivery_checklist = {
+        "blocking": blocking_items,
+        "recommended": recommended_items,
+        "manual_checks": [
+            "在 Word / WPS 中打开文档后，右键目录选择「更新整个目录」刷新真实页码",
+            "逐页核对跨页三线表、插图清晰度、图题/表题编号及公式显示效果",
+            "逐条核对核心实验数据、统计指标与所引参考文献原文是否一致",
+        ],
+    }
+
     return {
         "ok": error_count == 0 and len(issues) == 0,
         "can_export": error_count == 0 and total_chars > 0,
@@ -359,6 +410,7 @@ def check_consistency(
         "sections": section_stats,
         "style": style_diagnostics(full_body),
         "issues": issues,
+        "delivery_checklist": delivery_checklist,
     }
 
 

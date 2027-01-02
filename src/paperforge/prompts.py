@@ -6,6 +6,7 @@ all domain constraints come from the project's own ResearchPlan (glossary / inva
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from . import docprofiles, templates
@@ -337,11 +338,42 @@ REVIEW_SCHEMA = {
 }
 
 
+_EVIDENCE_SENT_RE = re.compile(
+    r"(?:\d+(?:\.\d+)?\s*%|\b(?:p\s*[<≤=]|F1|ACC|AUC|RMSE|MAE|BLEU|ROUGE|ms|秒|提升|降低|显著|优于|表明|结论|局限|不足|实验|测试|准确率|召回率|吞吐|延迟))",
+    re.I,
+)
+
+
+def _extract_section_evidence_digest(content: str, budget: int = 750) -> str:
+    """Keep opening + data/experiment/conclusion sentences from the middle + ending."""
+    text = (content or "").strip()
+    if len(text) <= budget:
+        return text
+    head_len = min(260, budget // 3)
+    tail_len = min(160, budget // 5)
+    mid_budget = max(120, budget - head_len - tail_len - 12)
+    middle = text[head_len : len(text) - tail_len]
+    sents = [s.strip() for s in re.split(r"(?<=[。！？；\n])", middle) if s.strip()]
+    picked: list[str] = []
+    used = 0
+    for s in sents:
+        if _EVIDENCE_SENT_RE.search(s):
+            if used + len(s) > mid_budget:
+                continue
+            picked.append(s)
+            used += len(s)
+    mid_str = " ".join(picked).strip()
+    if mid_str:
+        return f"{text[:head_len]}……{mid_str}……{text[-tail_len:]}"
+    return f"{text[:head_len]}……{text[-tail_len:]}"
+
+
 def build_review_prompt(
     project: dict[str, Any],
     sections: list[dict[str, Any]],
     check: dict[str, Any],
     full_text_limit: int = 24000,
+    refs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     plan = plan_of(project)
     total = sum(len(s.get("content") or "") for s in sections)
@@ -349,13 +381,25 @@ def build_review_prompt(
         body = "\n\n".join(f"### {s['heading']}\n{s.get('content') or '（空）'}" for s in sections)
         body_label = "【全文】"
     else:
+        per_sec_budget = max(550, min(1400, full_text_limit // max(1, len(sections))))
         chunks = []
         for s in sections:
             c = s.get("content") or ""
-            excerpt = c if len(c) <= 500 else f"{c[:320]}……{c[-160:]}"
-            chunks.append(f"### {s['heading']}\n{excerpt or '（空）'}")
+            excerpt = _extract_section_evidence_digest(c, budget=per_sec_budget) if c else "（空）"
+            chunks.append(f"### {s['heading']}\n{excerpt}")
         body = "\n\n".join(chunks)
-        body_label = "【各节摘录（全文较长，已截取首尾）】"
+        body_label = "【各节摘录（全文较长，已保留首尾及中段实验/结论关键句）】"
+
+    cited_evidence = ""
+    if refs:
+        ev_lines = []
+        for i, r in enumerate(refs[:60], 1):
+            abs_snip = re.sub(r"\s+", " ", str(r.get("abstract") or "")).strip()[:120]
+            ev_lines.append(
+                f"[{i}] {r.get('authors') or '佚名'} ({r.get('year') or '年份未知'}). {r.get('title') or ''}"
+                + (f" — 摘要：{abs_snip}" if abs_snip else " — （无摘要，请提示人工核对原文）")
+            )
+        cited_evidence = "\n【已选参考文献证据清单】\n" + "\n".join(ev_lines) + "\n"
 
     stats = "\n".join(
         f"- {x['heading']}：目标 {x['target_words']} 字，实写 {x['words']} 字"
@@ -372,7 +416,7 @@ def build_review_prompt(
 
 【机器质检已发现的问题】
 {machine}
-
+{cited_evidence}
 {body_label}
 {body}
 
@@ -380,7 +424,7 @@ def build_review_prompt(
 1. 逻辑：章节之间是否衔接，论证链是否有断点或跳跃；结论是否由前文支撑。
 2. 创新点落实：规划中的创新点是否在正文中真正得到论证。
 3. 一致性：是否违反全文约束；术语是否统一；不同章节对同一事实/口径的描述是否矛盾。
-4. 引用：是否存在引用与内容不符、引用集中于少数文献、关键论断缺少文献支撑。
+4. 引用：是否存在引用与文献摘要明显不符、引用集中于少数文献、关键论断缺少文献支撑（无摘要文献标「待人工核对」）。
 5. 重复与表达：跨章重复、空泛套话、编造数据的迹象。
 只报告确实存在的问题，每条给出可直接执行的修改建议；section 必须使用大纲中的原标题；全文问题 section 留空。
 
@@ -445,9 +489,15 @@ ABSTRACT_SCHEMA = {
 
 def build_abstract_prompt(project: dict[str, Any], sections: list[dict[str, Any]]) -> str:
     plan = plan_of(project)
-    body = "\n\n".join(f"### {s['heading']}\n{s.get('content') or ''}" for s in sections)
-    if len(body) > 16000:
-        body = body[:11000] + "\n……\n" + body[-5000:]
+    total = sum(len(s.get("content") or "") for s in sections)
+    if total <= 16000:
+        body = "\n\n".join(f"### {s['heading']}\n{s.get('content') or ''}" for s in sections)
+    else:
+        per_sec = max(500, min(1400, 15500 // max(1, len(sections))))
+        body = "\n\n".join(
+            f"### {s['heading']}\n{_extract_section_evidence_digest(s.get('content') or '', budget=per_sec)}"
+            for s in sections
+        )
     owner = str(project.get("user_id") or "local")
     tpl = templates.get_template(project.get("school_template"), user_id=owner)
     max_abs = int(tpl["abstract_max_chars"]) if (tpl.get("school_name") == "贵州师范大学" and tpl.get("abstract_max_chars")) else None
@@ -490,13 +540,29 @@ def build_edit_stage_prompt(
     review: dict[str, Any],
     check: dict[str, Any],
     ref_count: int,
+    *,
+    mode: str = "agent",
 ) -> dict[str, Any]:
-    """External-agent (Mode B) edit stage brief: revise flagged sections + write abstract."""
+    """External-agent (Mode B) edit stage brief: supports both API agent mode and manual chat paste mode."""
     issues = list(review.get("issues") or []) + [
         i for i in check.get("issues", []) if i.get("type") not in ("引用",)
     ]
     issue_txt = json.dumps(issues, ensure_ascii=False, indent=1) if issues else "（无）"
     outline = outline_text(sections)
+    if mode == "manual":
+        body_block = "\n\n".join(
+            f"### {s['heading']}（约 {len((s.get('content') or '').strip())} 字符）\n{s.get('content') or '（空）'}"
+            for s in sections
+        )
+        task_1 = f"1. 对存在问题的章节逐条返修（以下已附上全部章节正文），保留有效引用角标（编号 1-{ref_count}），遵守术语表与全文约束，不编造数据。"
+        source_block = f"\n【当前章节正文】\n{body_block}\n"
+    else:
+        task_1 = (
+            f"1. 对存在问题的章节逐条返修（读取对应章节正文：GET /api/v1/projects/{project['id']}），"
+            f"保留有效引用角标（编号 1-{ref_count}），遵守术语表与全文约束，不编造数据。"
+        )
+        source_block = ""
+
     prompt = f"""你是流水线第五阶段——{role_info('edit')['role']}。前四个阶段的产物都汇总在这里。
 
 【题目】{project.get('title', '')}
@@ -507,10 +573,9 @@ def build_edit_stage_prompt(
 
 【审稿与机器质检问题】
 {issue_txt}
-
+{source_block}
 【你的任务】
-1. 对存在问题的章节逐条返修（读取对应章节正文：GET /api/v1/projects/{project['id']}），
-   保留有效引用角标（编号 1-{ref_count}），遵守术语表与全文约束，不编造数据。
+{task_1}
 2. 撰写中英文摘要与关键词。
 3. 只提交需要修改的章节，键为大纲中的原标题。
 
@@ -521,6 +586,7 @@ def build_edit_stage_prompt(
 """
     return {
         "stage": "edit",
+        "mode": mode,
         **role_info("edit"),
         "system": system_prompt("edit"),
         "prompt": prompt,
@@ -528,3 +594,79 @@ def build_edit_stage_prompt(
         "response_format": "json",
         "machine_check": check,
     }
+
+
+def build_polish_prompt(
+    project: dict[str, Any],
+    section: dict[str, Any],
+    selected_text: str,
+    action: str = "polish",
+    instruction: str = "",
+    context_before: str = "",
+    context_after: str = "",
+    refs: list[dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    action_map = {
+        "polish": "学术润色：提升书面表达严谨度与逻辑流畅性，去除口语化与空泛套话，保留原意与数据。",
+        "expand": "适度扩写：在不编造实验数据的前提下，补充机制阐释、论证过渡或分析层次（篇幅增加约 30%-60%）。",
+        "shorten": "精简压缩：去除冗余修饰与重复表达，保留核心论点、数据与引用角标（篇幅缩短约 25%-40%）。",
+        "cite": "补充引文：仅从下方已选文献清单中挑选确实相关的条目，在合适论断处插入 [n] 角标，严禁编造编号。",
+        "custom": f"按指定意见改写：{instruction.strip() or '优化表达与论证'}",
+    }
+    goal = action_map.get(action, action_map["polish"])
+    if action != "custom" and instruction.strip():
+        goal += f" 补充要求：{instruction.strip()}"
+    ref_block = ""
+    if refs:
+        lines = [
+            f"[{i}] {r.get('authors') or '佚名'} ({r.get('year') or ''}). {r.get('title') or ''}"
+            for i, r in enumerate(refs[:40], 1)
+        ]
+        ref_block = "\n【可选文献列表（仅允许使用这些真实编号）】\n" + "\n".join(lines) + "\n"
+    prompt = f"""请仅针对下面【待修改片段】执行局部修改，不要改写前后上下文，也不要输出多余解释。
+
+【题目】{project.get('title', '')}
+【所在章节】{section.get('heading', '')}
+{plan_summary(plan_of(project))}
+{ref_block}
+【修改目标】{goal}
+
+【上文参考（只读，不要输出）】
+{context_before[-300:] or '（无）'}
+
+【待修改片段】
+{selected_text}
+
+【下文参考（只读，不要输出）】
+{context_after[:300] or '（无）'}
+
+【硬性要求】
+1. 仅输出修改后的片段正文，不要加引号、不要标题、不要开场白或修改说明。
+2. 保留原有真实数字、公式、代码及有效引用编号；若原片段无引用且非“补充引文”任务，不要随意编造 [n]。
+"""
+    return {"system": system_prompt("edit"), "prompt": prompt}
+
+
+def build_continue_prompt(
+    project: dict[str, Any],
+    section: dict[str, Any],
+    draft_text: str,
+    refs: list[dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    ref_block = ""
+    if refs:
+        ref_block = f"\n可用文献编号范围：1-{len(refs)}（严禁编造）。"
+    prompt = f"""下面这一节正文因输出长度限制被中途截断，请紧接着末尾**无缝续写**剩余内容，直至本节论证自然完整收尾。
+
+【题目】{project.get('title', '')}
+【章节】{section.get('heading', '')}（目标约 {section.get('target_words', 800)} 字）{ref_block}
+
+【已生成的残稿末尾】
+{draft_text[-2200:]}
+
+【硬性要求】
+1. 直接从断点之后续写，不要重复前面已经写出的句子。
+2. 不要输出章节标题、不要开场白或结语说明。
+3. 保持文风、术语、格式一致。
+"""
+    return {"system": system_prompt("write"), "prompt": prompt}

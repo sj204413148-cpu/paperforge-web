@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>文枢 · 多智能体协同科研写作工作台</title>
-  <link rel="stylesheet" href="/css/app.css?v=2.5.1" />
+  <link rel="stylesheet" href="/css/app.css?v=2.6.0" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -17,7 +17,7 @@
     <div class="brand">
       <div class="logo">枢</div>
       <div>
-        <div class="brand-title">文枢 <span class="ver">v2</span></div>
+        <div class="brand-title">文枢 <span class="ver">v2.6</span></div>
         <div class="brand-sub">多智能体协同科研写作工作台</div>
       </div>
     </div>
@@ -394,10 +394,14 @@
   <div id="appLayout" class="layout">
     <aside class="sidebar">
       <button id="btnNewProject" class="btn btn-primary btn-block">+ 新建论文项目</button>
+      <div class="sidebar-search">
+        <input id="projSearchInput" type="search" placeholder="搜索项目标题…" />
+      </div>
       <div class="side-title">项目列表</div>
       <div id="projectList" class="project-list">
         <div class="empty-hint">暂无项目，点击上方新建</div>
       </div>
+      <button id="btnLoadMoreProj" class="btn btn-ghost btn-xs btn-block hidden" type="button" style="margin-top:6px">加载更多项目</button>
       <div id="projectSummary" class="summary-card hidden"></div>
     </aside>
 
@@ -423,6 +427,7 @@
           </div>
           <div style="margin-top:20px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
             <button id="btnWelcomeCreate" class="btn btn-primary">+ 创建第一个项目</button>
+            <button id="btnWelcomeQuick" class="btn btn-ghost" type="button">⚡ 3步极速向导</button>
             <button id="btnWelcomeDemo" class="btn btn-ghost" type="button">✨ 体验示例项目（零消耗）</button>
             <button id="btnWelcomeGuide" class="btn btn-ghost" type="button">📖 新手引导</button>
             <button id="btnWelcomeSettings" class="btn btn-ghost">⚙ 配置大模型 API</button>
@@ -452,9 +457,18 @@
         <div class="pipeline-bar">
           <div id="pipelineStages" class="stages-row"></div>
           <div class="pipeline-actions">
+            <label class="checkbox-lbl" style="font-size:12px" title="一键运行结束后自动生成并弹出 Word 初稿下载"><input id="optAutoExport" type="checkbox" /> 完成后自动导出 Word</label>
             <button id="btnEstimateRun" class="btn btn-ghost" type="button" title="预估运行全流程的 Token 与积分消耗">📊 预估消耗</button>
             <button id="btnRunAll" class="btn btn-primary">▶ 一键运行全流程 (Mode A)</button>
             <button id="btnCancelJob" class="btn btn-danger hidden">⏹ 取消任务</button>
+          </div>
+        </div>
+
+        <div id="runReceiptBanner" class="receipt-banner hidden" role="status">
+          <span id="runReceiptText"></span>
+          <div class="btn-group">
+            <button id="btnReceiptExportDocx" class="btn btn-primary btn-xs" type="button">📄 立即下载初稿 Word</button>
+            <button id="btnCloseReceipt" class="btn btn-ghost btn-xs" type="button">收起</button>
           </div>
         </div>
 
@@ -636,6 +650,25 @@
                 <button id="btnCopyGbt" type="button" class="btn btn-ghost btn-xs">📋 复制 GB/T 7714 清单</button>
               </div>
             </div>
+            <div class="ref-filter-bar">
+              <span class="muted">本地筛选：</span>
+              <input id="refFilterYear" type="number" placeholder="起始年" />
+              <select id="refFilterLang">
+                <option value="">语种不限</option>
+                <option value="zh">中文</option>
+                <option value="en">英文</option>
+                <option value="ja">日文</option>
+              </select>
+              <select id="refFilterKind">
+                <option value="">类型不限</option>
+                <option value="学术期刊">学术期刊</option>
+                <option value="会议论文">会议论文</option>
+                <option value="学位论文">学位论文</option>
+                <option value="预印本">预印本</option>
+                <option value="专著">专著</option>
+              </select>
+              <label class="checkbox-lbl"><input id="refFilterHideUnverified" type="checkbox" /> 隐藏待核验</label>
+            </div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
@@ -686,10 +719,27 @@
                     <label>写作意图</label>
                     <input id="seIntent" type="text" placeholder="本节要论证或交代的核心内容" />
                   </div>
+                  <div id="draftRecoveryBanner" class="warn-banner hidden">
+                    <span id="draftRecoveryText"></span>
+                    <div class="btn-group">
+                      <button id="btnContinueTruncated" class="btn btn-primary btn-xs hidden" type="button">⏩ 一键续写截断稿</button>
+                      <button id="btnApplyPendingDraft" class="btn btn-ghost btn-xs hidden" type="button">采纳候选稿</button>
+                      <button id="btnClearDrafts" class="btn btn-ghost btn-xs" type="button">清除提醒</button>
+                    </div>
+                  </div>
                   <div class="field" style="margin-top:8px">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
-                      <label style="margin:0">正文内容（支持 Markdown 表格、<code>$公式$</code>、<code>$$块公式$$</code>、代码块与插图）</label>
+                    <div class="editor-toolbar">
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <label style="margin:0">正文内容</label>
+                        <div class="editor-mode-tabs" role="tablist" aria-label="编辑与预览模式">
+                          <button type="button" class="editor-mode-btn active" data-emode="edit">编辑</button>
+                          <button type="button" class="editor-mode-btn" data-emode="split">分屏预览</button>
+                          <button type="button" class="editor-mode-btn" data-emode="preview">预览</button>
+                        </div>
+                        <span id="seUnsavedBadge" class="hidden" style="font-size:12px;color:#f59e0b"><span class="unsaved-dot"></span>未保存</span>
+                      </div>
                       <div class="btn-group">
+                        <label class="checkbox-lbl" style="font-size:11.5px;margin-right:4px"><input id="seAutoSave" type="checkbox" checked /> 自动保存</label>
                         <label class="btn btn-ghost btn-xs file-btn" style="margin:0" title="上传实验图/流程图并自动插入当前正文">
                           🖼 插入图片
                           <input id="secFigureInput" type="file" accept=".png,.jpg,.jpeg,.webp" hidden />
@@ -698,7 +748,18 @@
                         <button id="btnSecHistory" class="btn btn-ghost btn-xs" type="button" title="查看并恢复该章节历史版本">🕒 历史版本</button>
                       </div>
                     </div>
-                    <textarea id="seContent" rows="16" placeholder="在此编辑或等待智能体生成正文…"></textarea>
+                    <div class="polish-bar" aria-label="划词微调工具条">
+                      <span class="muted" style="font-size:11.5px">选中一段文字后：</span>
+                      <button type="button" class="btn btn-ghost btn-xs" data-polish="polish">✨ 学术润色</button>
+                      <button type="button" class="btn btn-ghost btn-xs" data-polish="expand">➕ 扩写</button>
+                      <button type="button" class="btn btn-ghost btn-xs" data-polish="shorten">➖ 精简</button>
+                      <button type="button" class="btn btn-ghost btn-xs" data-polish="cite">📎 补引文</button>
+                      <button type="button" class="btn btn-ghost btn-xs" data-polish="custom">💬 按批注改写</button>
+                    </div>
+                    <div id="seSplitWrap" class="editor-split-box mode-edit" style="margin-top:6px">
+                      <textarea id="seContent" rows="16" placeholder="在此编辑或等待智能体生成正文…（按 Ctrl+S 快速保存）"></textarea>
+                      <div id="sePreviewPane" class="preview-pane"></div>
+                    </div>
                   </div>
                   <div style="margin-top:10px;display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap">
                     <span id="seDraftHint" class="muted" style="font-size:12px"></span>
@@ -752,6 +813,10 @@
               </div>
             </div>
             <div id="qualityMetrics" class="metrics-grid"></div>
+            <div id="pendingRevBanner" class="warn-banner hidden">
+              <span id="pendingRevText"></span>
+              <button id="btnContinueRevisions" class="btn btn-primary btn-xs" type="button">继续返修剩余章节</button>
+            </div>
             <div id="reviewSummary" class="review-box hidden"></div>
             <div id="issuesList" class="issues-list"></div>
           </div>
@@ -776,6 +841,8 @@
               <button id="btnExportMd" class="btn btn-ghost">📝 导出并下载 Markdown (.md)</button>
             </div>
             <div id="exportResult" class="muted" style="margin-top:10px;font-size:13px"></div>
+            <div id="deliveryChecklistBox" class="checklist-grid hidden"></div>
+            <div id="exportHistoryWrap" style="margin-top:14px"></div>
           </div>
 
           <div class="card">
@@ -921,6 +988,11 @@
         <button class="modal-close" data-close="modalCredits">✕</button>
       </div>
       <div id="creditSummaryBox" class="sub-card" style="margin-bottom:10px"></div>
+      <div class="sub-card" style="margin-bottom:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <strong style="font-size:12.5px">兑换码充值</strong>
+        <input id="redeemCodeInput" type="text" placeholder="输入兑换码（如 WS-XXXX-XXXX-XXXX）" style="flex:1;min-width:190px;text-transform:uppercase" />
+        <button id="btnRedeemCode" class="btn btn-primary btn-sm" type="button">立即兑换</button>
+      </div>
       <div id="creditLedgerWrap" style="max-height:360px;overflow:auto"></div>
       <div class="modal-foot">
         <button class="btn btn-ghost" data-close="modalCredits">关闭</button>
@@ -985,6 +1057,18 @@
           </div>
         </div>
         <div id="adminUsersWrap" style="max-height:300px;overflow:auto"></div>
+      </div>
+      <div class="sub-card" style="margin-top:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          <strong style="font-size:13px">🎟 卡密 / 兑换码发放</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <input id="admRedeemCredits" type="number" min="1" value="5000" style="width:96px" placeholder="积分" />
+            <input id="admRedeemCount" type="number" min="1" max="50" value="5" style="width:72px" placeholder="数量" />
+            <input id="admRedeemNote" type="text" placeholder="备注（可选）" style="width:140px" />
+            <button id="btnGenRedeemCodes" class="btn btn-primary btn-xs" type="button">批量生成</button>
+          </div>
+        </div>
+        <div id="admRedeemListWrap" style="max-height:200px;overflow:auto"></div>
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost" data-close="modalAdmin">关闭</button>
@@ -1067,7 +1151,13 @@
         <h3 id="modeBTitle">外部 Agent 协作协议 (Mode B)</h3>
         <button class="modal-close" data-close="modalModeB">✕</button>
       </div>
-      <p class="muted" id="modeBHint" style="font-size:13px;margin:0 0 10px"></p>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px">
+        <p class="muted" id="modeBHint" style="font-size:13px;margin:0;flex:1"></p>
+        <select id="modeBPromptMode" style="width:auto;min-width:170px;font-size:12px">
+          <option value="agent">代理 API 版（支持直连）</option>
+          <option value="manual">网页聊天版（附带正文）</option>
+        </select>
+      </div>
       <div id="modeBPrompts" class="modeb-prompts"></div>
       <div class="field" style="margin-top:12px">
         <label id="modeBSubmitLabel">粘贴外部 Agent 返回结果</label>
@@ -1301,9 +1391,48 @@
     </div>
   </div>
 
+  <!-- Quick Start 3-Step Wizard Modal -->
+  <div id="modalQuickStart" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>⚡ 3步极速建项向导</h3>
+        <button class="modal-close" data-close="modalQuickStart">✕</button>
+      </div>
+      <div class="form-grid">
+        <div class="field span-2"><label>1. 论文题目 *</label><input id="qsTitle" type="text" placeholder="输入你的研究题目" /></div>
+        <div class="field"><label>2. 文种</label><select id="qsDocType"></select></div>
+        <div class="field"><label>3. 学校/排版模板</label><select id="qsTemplate"></select></div>
+        <div class="field span-2"><label>研究背景或要点（可选，自动生成大纲）</label><textarea id="qsMaterial" rows="4" placeholder="简述研究对象、方法与预期目标…"></textarea></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalQuickStart">取消</button>
+        <button id="btnQuickStartGo" class="btn btn-primary">创建并生成大纲 →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Polish Diff Preview Modal -->
+  <div id="modalPolishDiff" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3>✨ 局部微调对比预览</h3>
+        <button class="modal-close" data-close="modalPolishDiff">✕</button>
+      </div>
+      <div id="polishDiffMeta" class="muted" style="font-size:12px;margin-bottom:8px"></div>
+      <div id="polishDiffBody" class="diff-box"></div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalPolishDiff">放弃</button>
+        <button id="btnPolishRetry" class="btn btn-ghost" type="button">🔁 重新生成</button>
+        <button id="btnPolishAccept" class="btn btn-primary" type="button">✅ 采纳替换</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
+
   <div id="toast" class="toast"></div>
-  <script src="/js/utils.js?v=2.5.1"></script>
-  <script src="/js/app.js?v=2.5.1"></script>
-  <script src="/js/motion.js?v=2.5.1"></script>
+  <script src="/js/utils.js?v=2.6.0"></script>
+  <script src="/js/app.js?v=2.6.0"></script>
+  <script src="/js/motion.js?v=2.6.0"></script>
 </body>
 </html>

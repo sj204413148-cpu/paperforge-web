@@ -70,13 +70,17 @@ from .models import (
     MergePayload,
     ProjectCreate,
     ProjectPatch,
+    RedeemCodeCreatePayload,
+    RedeemCodeUsePayload,
     ReferenceCreate,
     ReferencePatchPayload,
     RegisterPayload,
     ResearchPlan,
     ResetPasswordPayload,
     ReviewReport,
+    SectionContinuePayload,
     SectionPatch,
+    SectionPolishPayload,
     SendCodePayload,
     UserLLMConfigPayload,
 )
@@ -744,6 +748,41 @@ def admin_cleanup(
     return ok({**db_res, "old_exports": exp_removed})
 
 
+@app.post("/api/v1/admin/redeem-codes")
+def admin_create_redeem_codes(
+    body: RedeemCodeCreatePayload,
+    admin: auth.AuthUser = Depends(auth.require_admin),
+):
+    codes = storage.create_redemption_codes(
+        body.credits,
+        count=body.count,
+        created_by=admin.email,
+        note=body.note,
+        expires_days=body.expires_days,
+    )
+    return ok({"count": len(codes), "items": codes})
+
+
+@app.get("/api/v1/admin/redeem-codes")
+def admin_list_redeem_codes(
+    limit: int = Query(100, ge=1, le=500),
+    _: auth.AuthUser = Depends(auth.require_admin),
+):
+    return ok(storage.list_redemption_codes(limit=limit))
+
+
+@app.post("/api/v1/me/redeem")
+def redeem_my_code(
+    body: RedeemCodeUsePayload,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    if not is_web_mode():
+        raise HTTPException(400, "本地单机模式无需兑换码充值")
+    ratelimit.check_rate_limit(f"redeem:{user.id}", 10, 600)
+    res = storage.redeem_code_atomic(user.id, body.code)
+    return ok(res)
+
+
 # ================================================================== Templates
 @app.post("/api/v1/templates/extract-docx")
 async def extract_template_docx(
@@ -782,8 +821,21 @@ def delete_template(name: str, user: auth.AuthUser = Depends(auth.get_current_us
 
 # ================================================================== Projects
 @app.get("/api/v1/projects")
-def list_projects(user: auth.AuthUser = Depends(auth.get_current_user)):
-    return ok(storage.list_projects(user_id=user.id if is_web_mode() else None))
+def list_projects(
+    q: str = Query("", max_length=120),
+    doc_type: str = Query("", max_length=60),
+    status: str = Query("", max_length=40),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    paginated: bool = False,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    uid = user.id if is_web_mode() else None
+    items = storage.list_projects(limit=limit, user_id=uid, offset=offset, query=q, doc_type=doc_type, status=status)
+    if paginated:
+        total = storage.count_projects(user_id=uid, query=q, doc_type=doc_type, status=status)
+        return ok({"items": items, "total": total, "offset": offset, "limit": limit})
+    return ok(items)
 
 
 @app.post("/api/v1/projects")
@@ -969,20 +1021,52 @@ def add_refs(
     return ok({"added": len(added), "items": added})
 
 
-def _insert_parsed_refs(pid: str, parsed: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    existing = {re.sub(r"\W", "", (r["title"] or "").lower())[:80] for r in storage.list_references(pid)}
+def _insert_parsed_refs(pid: str, parsed: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int]:
+    existing_rows = storage.list_references(pid)
+    by_doi: dict[str, dict[str, Any]] = {}
+    by_sig: dict[str, dict[str, Any]] = {}
+
+    def _ref_sig(r: dict[str, Any]) -> str:
+        t = re.sub(r"\W", "", (r.get("title") or "").lower())[:80]
+        a = re.sub(r"\W", "", (str(r.get("authors") or "").split(",")[0]).lower())[:20]
+        y = str(r.get("year") or "")[:4]
+        return f"{t}|{a}|{y}"
+
+    for r in existing_rows:
+        d = str(r.get("doi") or "").strip().lower()
+        if d:
+            by_doi[d] = r
+        by_sig[_ref_sig(r)] = r
+
+    enrich_fields = ("authors", "source", "year", "volume", "issue", "pages", "url", "abstract", "doi")
     added: list[dict[str, Any]] = []
     with_abs = 0
+    updated = 0
     for ref in parsed:
-        key = re.sub(r"\W", "", (ref.get("title") or "").lower())[:80]
-        if not key or key in existing:
+        t_key = re.sub(r"\W", "", (ref.get("title") or "").lower())[:80]
+        if not t_key:
             continue
-        existing.add(key)
+        d_key = str(ref.get("doi") or "").strip().lower()
+        sig = _ref_sig(ref)
+        # Prioritize normalized DOI match; fallback to (title, first_author, year) so different DOIs are not dropped
+        hit = by_doi.get(d_key) if (d_key and d_key in by_doi) else (by_sig.get(sig) if not d_key else None)
+        if hit is not None:
+            patch = {k: ref[k] for k in enrich_fields if not str(hit.get(k) or "").strip() and str(ref.get(k) or "").strip()}
+            if patch:
+                storage.update_reference(hit["id"], patch)
+                hit.update(patch)
+                updated += 1
+            continue
+        if "selected" not in ref:
+            ref = {**ref, "selected": not scholar.is_ref_unverified(ref)}
         saved = storage.add_reference(pid, ref)
         added.append(saved)
+        if d_key:
+            by_doi[d_key] = saved
+        by_sig[sig] = saved
         if str(saved.get("abstract") or "").strip():
             with_abs += 1
-    return added, with_abs
+    return added, with_abs, updated
 
 
 @app.post("/api/v1/projects/{pid}/references/paste")
@@ -1001,12 +1085,13 @@ def paste_refs(
             400,
             "未能解析出文献条目，请确认粘贴的是知网导出（RefWorks / NoteExpress / EndNote / RIS / BibTeX）或 GB/T 7714 规范题录",
         )
-    added, with_abs = _insert_parsed_refs(pid, parsed)
-    storage.log_activity(pid, "literature", user.username, "paste_refs", f"{fmt} (+{len(added)})")
+    added, with_abs, updated = _insert_parsed_refs(pid, parsed)
+    storage.log_activity(pid, "literature", user.username, "paste_refs", f"{fmt} (+{len(added)}, 补全{updated})")
     return ok({
         "format": fmt,
         "parsed": len(parsed),
         "added": len(added),
+        "updated": updated,
         "with_abstract": with_abs,
         "items": added,
     })
@@ -1032,13 +1117,14 @@ async def import_refs_file(
             400,
             f"未能从「{name}」解析出有效文献条目，请确认是知网 RefWorks / NoteExpress / EndNote / RIS / BibTeX / GB/T 7714 导出文件",
         )
-    added, with_abs = _insert_parsed_refs(pid, parsed)
-    storage.log_activity(pid, "literature", user.username, "import_file", f"{name} ({fmt}, +{len(added)})")
+    added, with_abs, updated = _insert_parsed_refs(pid, parsed)
+    storage.log_activity(pid, "literature", user.username, "import_file", f"{name} ({fmt}, +{len(added)}, 补全{updated})")
     return ok({
         "filename": name,
         "format": fmt,
         "parsed": len(parsed),
         "added": len(added),
+        "updated": updated,
         "with_abstract": with_abs,
         "items": added,
     })
@@ -1229,6 +1315,124 @@ def restore_section_revision(
     return ok(restored)
 
 
+@app.post("/api/v1/sections/{sid}/polish")
+async def polish_section_excerpt(
+    sid: str,
+    body: SectionPolishPayload,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    sec, proj = auth.require_section_access(sid, user)
+    if is_web_mode():
+        ratelimit.check_rate_limit(f"polish:{user.id}", 40, 3600)
+    cfg, billing_mode = billing.resolve_effective_llm_config(user.id)
+    if not llm_ready(cfg):
+        raise HTTPException(400, "尚未配置可用模型接口，请先在右上角「模型设置」中配置或开启 BYOK")
+    if billing_mode == "platform":
+        billing.check_sufficient_credits(user.id, min_credits=1)
+    refs = storage.list_references(str(proj["id"]), selected_only=True)
+    brief = prompts.build_polish_prompt(
+        proj,
+        sec,
+        body.selected_text,
+        action=body.action,
+        instruction=body.instruction,
+        context_before=body.context_before,
+        context_after=body.context_after,
+        refs=refs,
+    )
+    try:
+        client = llm.AsyncLLMClient(cfg)
+        res = await client.chat(
+            [{"role": "system", "content": brief["system"]}, {"role": "user", "content": brief["prompt"]}],
+            stage="edit",
+            temperature=0.45,
+            max_tokens=min(4000, max(600, len(body.selected_text) * 3)),
+        )
+    except llm.LLMError as exc:
+        raise HTTPException(502, _sanitize_web_error(exc)) from exc
+
+    bal_after = billing.charge_usage(user.id, str(proj["id"]), "", "polish", res, billing_mode)
+    credits_used = (
+        billing.calculate_credits(res.model, res.prompt_tokens, res.completion_tokens)
+        if billing_mode == "platform"
+        else 0
+    )
+    return ok({
+        "original": body.selected_text,
+        "revised": res.content.strip(),
+        "model": res.model,
+        "prompt_tokens": res.prompt_tokens,
+        "completion_tokens": res.completion_tokens,
+        "total_tokens": res.total_tokens,
+        "credits_used": credits_used,
+        "balance_after": bal_after,
+    })
+
+
+@app.post("/api/v1/sections/{sid}/continue")
+async def continue_section_draft(
+    sid: str,
+    body: SectionContinuePayload,
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    sec, proj = auth.require_section_access(sid, user)
+    if is_web_mode():
+        ratelimit.check_rate_limit(f"continue:{user.id}", 20, 3600)
+    cfg, billing_mode = billing.resolve_effective_llm_config(user.id)
+    if not llm_ready(cfg):
+        raise HTTPException(400, "尚未配置可用模型接口，请先在右上角「模型设置」中配置或开启 BYOK")
+    if billing_mode == "platform":
+        billing.check_sufficient_credits(user.id, min_credits=1)
+    draft = (body.draft_text or sec.get("content") or "").strip()
+    if not draft:
+        raise HTTPException(400, "没有可续写的草稿内容")
+    refs = storage.list_references(str(proj["id"]), selected_only=True)
+    brief = prompts.build_continue_prompt(proj, sec, draft, refs=refs)
+    try:
+        client = llm.AsyncLLMClient(cfg)
+        res = await client.chat(
+            [{"role": "system", "content": brief["system"]}, {"role": "user", "content": brief["prompt"]}],
+            stage="write",
+            temperature=0.6,
+            max_tokens=min(6000, max(1200, int(sec.get("target_words") or 800) * 2)),
+        )
+    except llm.LLMError as exc:
+        raise HTTPException(502, _sanitize_web_error(exc)) from exc
+
+    bal_after = billing.charge_usage(user.id, str(proj["id"]), "", "continue", res, billing_mode)
+    credits_used = (
+        billing.calculate_credits(res.model, res.prompt_tokens, res.completion_tokens)
+        if billing_mode == "platform"
+        else 0
+    )
+    tail = orchestrator.clean_body(res.content)
+    merged = (draft.rstrip() + ("\n\n" if tail and not draft.endswith("\n") else "") + tail).strip()
+    return ok({
+        "continued_text": tail,
+        "merged_text": merged,
+        "finish_reason": res.finish_reason,
+        "credits_used": credits_used,
+        "balance_after": bal_after,
+    })
+
+
+@app.delete("/api/v1/projects/{pid}/drafts")
+def clear_project_drafts(
+    pid: str,
+    kind: str = Query("all"),
+    user: auth.AuthUser = Depends(auth.get_current_user),
+):
+    auth.require_project_access(pid, user)
+    updates: dict[str, Any] = {}
+    if kind in ("all", "truncated"):
+        updates["truncated_drafts"] = []
+    if kind in ("all", "pending"):
+        updates["pending_drafts"] = []
+    if updates:
+        storage.update_project_meta(pid, updates)
+    return ok({"cleared": list(updates.keys())})
+
+
 @app.post("/api/v1/projects/{pid}/estimate")
 def estimate_project_run(
     pid: str,
@@ -1341,12 +1545,14 @@ def stage_prompt(
     stage: str,
     group_size: int = Query(2, ge=1, le=6),
     only_empty: bool = False,
+    mode: str = Query("agent"),
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
     auth.require_project_access(pid, user)
     if stage not in STAGES:
         raise HTTPException(404, "未知阶段")
-    return ok(orchestrator.stage_prompt(pid, stage, group_size=group_size, only_empty=only_empty))
+    prompt_mode = "manual" if mode == "manual" else "agent"
+    return ok(orchestrator.stage_prompt(pid, stage, group_size=group_size, only_empty=only_empty, mode=prompt_mode))
 
 
 @app.get("/api/v1/projects/{pid}/tasks")
@@ -1513,24 +1719,59 @@ def export(
         proj = storage.get_project(pid) or proj
 
     chk = consistency.check_consistency(proj, sections, refs)
+    meta = dict(proj.get("meta") or {})
+    history = list(meta.get("export_history") or [])
+    next_ver = (max((int(h.get("version") or 0) for h in history), default=0)) + 1
+    export_id = storage.new_id()
+    stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+    archived_name = f"{pid}_v{next_ver}_{stamp}.{fmt}"
+    archived_path = blob_store.target_path("exports", owner, pid, archived_name)
+    latest_path = blob_store.target_path("exports", owner, pid, f"{pid}.{fmt}")
+
     if fmt == "md":
-        path = exporter.build_markdown(proj, sections, refs, user_id=owner)
+        exporter.build_markdown(proj, sections, refs, out_path=archived_path, user_id=owner)
+        latest_path.write_bytes(archived_path.read_bytes())
         missing_figs: list[str] = []
     elif fmt == "docx":
-        path = exporter.build_docx(proj, sections, refs, template_name=effective_tpl_name, user_id=owner)
+        exporter.build_docx(proj, sections, refs, template_name=effective_tpl_name, out_path=archived_path, user_id=owner)
+        latest_path.write_bytes(archived_path.read_bytes())
         missing_figs = list(getattr(exporter, "LAST_MISSING_FIGURES", []))
     else:
         raise HTTPException(400, "format 仅支持 docx / md")
+
+    dl_url = f"/api/v1/projects/{pid}/export/download?format={fmt}&version_id={export_id}"
+    total_chars = sum(consistency.count_chars(s.get("content") or "") for s in sections)
+    entry = {
+        "id": export_id,
+        "version": next_ver,
+        "format": fmt,
+        "template": effective_tpl_name,
+        "stored": archived_name,
+        "filename": f"{sanitize_filename(proj.get('title') or '论文', 'paper')}_v{next_ver}.{fmt}",
+        "size": archived_path.stat().st_size,
+        "chars": total_chars,
+        "references": len(refs),
+        "is_draft": not bool(chk.get("can_export")),
+        "created_at": time.time(),
+        "download": dl_url,
+    }
+    history.insert(0, entry)
+    storage.update_project_meta(pid, {"export_history": history[:20]})
+
     return ok({
         "format": fmt,
+        "export_id": export_id,
+        "version": next_ver,
         "template_used": effective_tpl_name,
-        "size": path.stat().st_size,
-        "download": f"/api/v1/projects/{pid}/export/download?format={fmt}",
-        "chars": sum(consistency.count_chars(s.get("content") or "") for s in sections),
+        "size": entry["size"],
+        "download": dl_url,
+        "chars": total_chars,
         "references": len(refs),
         "can_export": bool(chk.get("can_export")),
         "warnings": [i["detail"] for i in chk.get("issues", []) if i.get("severity") == "error"],
         "missing_figures": missing_figs,
+        "delivery_checklist": chk.get("delivery_checklist") or {},
+        "export_history": history[:20],
     })
 
 
@@ -1538,15 +1779,25 @@ def export(
 def export_download(
     pid: str,
     format: str = "docx",
+    version_id: str | None = None,
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
     proj = auth.require_project_access(pid, user)
     fmt = "md" if format == "md" else "docx"
     owner = str(proj.get("user_id") or user.id)
-    path = blob_store.resolve_existing("exports", owner, pid, f"{pid}.{fmt}")
+    filename = f"{sanitize_filename(proj.get('title') or '论文', 'paper')}.{fmt}"
+    stored_name = f"{pid}.{fmt}"
+    if version_id:
+        history = list((proj.get("meta") or {}).get("export_history") or [])
+        hit = next((h for h in history if str(h.get("id")) == version_id), None)
+        if not hit:
+            raise HTTPException(404, "指定的历史导出版本不存在或已被清理")
+        stored_name = str(hit.get("stored") or stored_name)
+        fmt = "md" if hit.get("format") == "md" else "docx"
+        filename = str(hit.get("filename") or filename)
+    path = blob_store.resolve_existing("exports", owner, pid, stored_name)
     if not path:
         raise HTTPException(404, "请先导出")
-    filename = f"{sanitize_filename(proj.get('title') or '论文', 'paper')}.{fmt}"
     media = (
         "text/markdown; charset=utf-8"
         if fmt == "md"

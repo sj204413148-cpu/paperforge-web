@@ -44,15 +44,76 @@ def _invert_abstract(inv: dict[str, list[int]] | None) -> str:
     return _clean(" ".join(pos[i] for i in sorted(pos)))[:1200]
 
 
-def _kind_from_type(t: str | None) -> str:
+_CONF_VENUE_RE = re.compile(
+    r"\b(?:CVPR|ICCV|ECCV|NeurIPS|NIPS|ICML|ICLR|ACL|EMNLP|NAACL|AAAI|IJCAI|KDD|WWW|SIGIR|SIGMOD|VLDB|ICDE|SOSP|OSDI|NSDI|CHI|UIST|MM|ICASSP|INTERSPEECH|MICCAI)\b"
+    r"|(?:Proceedings|Conference|Symposium|Workshop|International\s+Conf\.|ACM\s+SIG)",
+    re.I,
+)
+
+
+def _kind_from_type(t: str | None, venue: str = "") -> str:
     val = (t or "").lower()
     if "dissertation" in val or "thesis" in val:
         return "学位论文"
-    if "proceedings" in val or "conference" in val:
+    if "proceedings" in val or "conference" in val or "inproceedings" in val:
         return "会议论文"
+    if "preprint" in val or "posted-content" in val or "arxiv" in val:
+        return "预印本"
+    if "dataset" in val:
+        return "数据集"
+    if "report" in val:
+        return "报告"
     if "book" in val or "monograph" in val:
         return "专著"
-    return "学术期刊"
+    if "standard" in val:
+        return "标准"
+    if "patent" in val:
+        return "专利"
+    if "newspaper" in val:
+        return "报纸"
+    if venue and _CONF_VENUE_RE.search(venue):
+        return "会议论文"
+    if "article" in val or "journal" in val:
+        return "学术期刊"
+    if not val:
+        return "其他"
+    return "其他"
+
+
+def _detect_lang(raw_lang: str | None, title: str = "", container: str = "") -> str:
+    code = (raw_lang or "").strip().lower().split("-", 1)[0]
+    if code in ("zh", "cn", "chi", "zho"):
+        return "zh"
+    if code in ("en", "eng"):
+        return "en"
+    if code in ("ja", "jp", "jpn"):
+        return "ja"
+    if code in ("ko", "kor", "fr", "de", "ru", "es", "pt", "it"):
+        return code
+    sample = f"{title} {container}"
+    if re.search(r"[\u3040-\u30ff]", sample):
+        return "ja"
+    if re.search(r"[\uac00-\ud7af]", sample):
+        return "ko"
+    if re.search(r"[\u4e00-\u9fa5]", sample):
+        return "zh"
+    if re.search(r"[A-Za-z]", sample):
+        return "en"
+    return "unknown"
+
+
+def is_ref_unverified(ref: dict[str, Any]) -> bool:
+    """Return True when a reference lacks core bibliographic fields needed for verification."""
+    has_author = bool(str(ref.get("authors") or "").strip())
+    has_year = bool(str(ref.get("year") or "").strip())
+    has_src_or_url = bool(
+        str(ref.get("source") or "").strip()
+        or str(ref.get("container") or "").strip()
+        or str(ref.get("url") or "").strip()
+    )
+    if has_author and (has_year or has_src_or_url):
+        return False
+    return not has_author and (not has_year or not has_src_or_url)
 
 
 def _norm_title_key(title: str) -> str:
@@ -122,7 +183,8 @@ async def search_openalex(
         last_p = str(bib.get("last_page") or "").strip()
         pages = f"{first_p}-{last_p}" if (first_p and last_p and first_p != last_p) else first_p
         doi = (w.get("doi") or "").replace("https://doi.org/", "").strip()
-        is_zh = (w.get("language") == "zh") or bool(re.search(r"[\u4e00-\u9fa5]", title))
+        lang_code = _detect_lang(w.get("language"), title, src)
+        cites_raw = w.get("cited_by_count")
         out.append({
             "title": title,
             "authors": ", ".join(a for a in auths if a),
@@ -134,9 +196,9 @@ async def search_openalex(
             "doi": doi,
             "url": w.get("doi") or w.get("id") or "",
             "abstract": _invert_abstract(w.get("abstract_inverted_index")),
-            "lang": "zh" if is_zh else "en",
-            "kind": _kind_from_type(w.get("type")),
-            "cites": int(w.get("cited_by_count") or 0),
+            "lang": lang_code,
+            "kind": _kind_from_type(w.get("type"), src),
+            "cites": int(cites_raw) if cites_raw is not None else None,
             "origin": "openalex",
         })
     return out
@@ -200,7 +262,8 @@ async def search_crossref(
             pass
         container = _clean((it.get("container-title") or [""])[0])
         doi = str(it.get("DOI") or "").strip()
-        is_zh = bool(re.search(r"[\u4e00-\u9fa5]", title + container))
+        raw_lang = it.get("language")
+        lang_code = _detect_lang(raw_lang if isinstance(raw_lang, str) else "", title, container)
         out.append({
             "title": title,
             "authors": ", ".join(auths),
@@ -212,8 +275,8 @@ async def search_crossref(
             "doi": doi,
             "url": f"https://doi.org/{doi}" if doi else "",
             "abstract": _clean(it.get("abstract"))[:1200],
-            "lang": "zh" if is_zh else "en",
-            "kind": _kind_from_type(it.get("type")),
+            "lang": lang_code,
+            "kind": _kind_from_type(it.get("type"), container),
             "cites": int(it["is-referenced-by-count"]) if it.get("is-referenced-by-count") is not None else None,
             "origin": "crossref",
         })
@@ -264,11 +327,13 @@ async def search_semantic(
         if not title:
             continue
         doi = str((it.get("externalIds") or {}).get("DOI") or "").strip()
-        is_zh = bool(re.search(r"[\u4e00-\u9fa5]", title))
+        venue = _clean(it.get("venue"))
+        lang_code = _detect_lang("", title, venue)
+        cites_raw = it.get("citationCount")
         out.append({
             "title": title,
             "authors": ", ".join(a.get("name", "") for a in (it.get("authors") or [])[:6] if a.get("name")),
-            "source": _clean(it.get("venue")),
+            "source": venue,
             "year": str(it.get("year") or ""),
             "volume": "",
             "issue": "",
@@ -276,9 +341,9 @@ async def search_semantic(
             "doi": doi,
             "url": f"https://doi.org/{doi}" if doi else "",
             "abstract": _clean(it.get("abstract"))[:1200],
-            "lang": "zh" if is_zh else "en",
-            "kind": "学术期刊",
-            "cites": int(it.get("citationCount") or 0),
+            "lang": lang_code,
+            "kind": _kind_from_type("", venue),
+            "cites": int(cites_raw) if cites_raw is not None else None,
             "origin": "semantic",
         })
     return out
@@ -600,23 +665,30 @@ def _make_ref(
     if not clean_url and norm_doi:
         clean_url = f"https://doi.org/{norm_doi}"
     clean_pages = re.sub(r"\s*--\s*", "-", str(pages or "")).strip()
-    is_zh = bool(re.search(r"[\u4e00-\u9fa5]", clean_title))
+    clean_source = re.sub(r"\s+", " ", str(source or "")).strip(" ,，.。")[:160]
     keep_full_date = kind in ("报纸", "专利", "电子文献", "政策")
+    clean_year = _date_or_year(year, keep_full_date=keep_full_date)
+    lang_code = _detect_lang("", clean_title, clean_source)
+    eff_kind = kind or "学术期刊"
+    # Detect unverified plain-title placeholders so they do not auto-join writing as [J]
+    tmp_rec = {"authors": _norm_authors(authors), "year": clean_year, "source": clean_source, "url": clean_url}
+    unverified = is_ref_unverified(tmp_rec)
     return {
         "title": clean_title[:300],
-        "authors": _norm_authors(authors),
-        "source": re.sub(r"\s+", " ", str(source or "")).strip(" ,，.。")[:160],
-        "year": _date_or_year(year, keep_full_date=keep_full_date),
+        "authors": tmp_rec["authors"],
+        "source": clean_source,
+        "year": clean_year,
         "volume": str(volume or "").strip()[:20],
         "issue": _norm_issue(issue)[:20],
         "pages": clean_pages[:40],
         "doi": norm_doi,
         "url": clean_url[:400],
         "abstract": _clean(abstract)[:1200],
-        "lang": "zh" if is_zh else "en",
-        "kind": kind or "学术期刊",
-        "cites": 0,
-        "selected": True,
+        "lang": lang_code,
+        "kind": eff_kind,
+        "cites": None,
+        "verified": not unverified,
+        "selected": not unverified,
         "origin": origin,
     }
 
@@ -1176,10 +1248,31 @@ def _parse_lines(text: str, origin: str = "paste") -> list[dict[str, Any]]:
                 year = _year_of(tail) or _year_of(line)
 
             if tail.startswith("//"):
-                # Proceedings / monograph chapter: "//Container, Year: Pages."
-                cont_m = re.match(r"^(//.+?)(?:[,，]\s*(?:19|20)\d{2}|$)", tail)
+                # Proceedings / monograph chapter: "//Container, 2016: 770-778. DOI: ..." or "//Container. 2016: 770-778."
+                cont_m = re.match(r"^(//.+?)(?:[,，\.．]\s*(?:19|20)\d{2}\b|\s+DOI\s*[:：]|$)", tail, re.I)
                 if cont_m:
                     source = cont_m.group(1).strip(" .。")
+                # Strip trailing DOI fragment before scanning year/pages so DOI digits are never duplicated
+                tail_no_doi = re.sub(r"\s*DOI\s*[:：]\s*\S+.*$", "", tail, flags=re.I)
+                vip = re.search(
+                    r"(?:(?:19|20)\d{2})\s*[,，\.．\s]*(?P<vol>\d+)?(?:\((?P<iss>[^)]+)\))?\s*(?:[:：]\s*(?P<pg>\d+(?:[\-–]\d+)?(?:[\+,]\d+(?:[\-–]\d+)?)*))?",
+                    tail_no_doi,
+                )
+                if vip:
+                    volume = (vip.group("vol") or "").strip()
+                    issue = (vip.group("iss") or "").strip()
+                    pages = (vip.group("pg") or "").strip()
+            elif tag == "EB/OL":
+                # Strip URL, accessed date [YYYY-MM-DD], and publication date (YYYY-MM-DD) before extracting source
+                tail_clean = re.sub(r"https?://\S+", "", tail, flags=re.I)
+                tail_clean = re.sub(r"\[\s*(?:19|20)\d{2}[-/\.]\d{1,2}[-/\.]\d{1,2}\s*\]", "", tail_clean)
+                dt_m = re.search(r"\(\s*((?:19|20)\d{2}(?:[-/\.]\d{1,2}[-/\.]\d{1,2})?)\s*\)", tail_clean)
+                if dt_m:
+                    year = dt_m.group(1).strip()
+                    tail_clean = tail_clean.replace(dt_m.group(0), "")
+                cand_src = tail_clean.strip(" ,，.。:：")
+                if cand_src and not re.fullmatch(r"(19|20)\d{2}", cand_src):
+                    source = cand_src
             elif tag in ("D", "D/OL", "M", "M/OL"):
                 # Keep "Place: Publisher" intact (e.g. "贵阳: 贵州师范大学, 2024.")
                 pub_m = re.match(r"^([^,，\.。]{2,80}?)(?:[,，]\s*(?:19|20)\d{2}|[\.。]|$)", tail)
@@ -1199,11 +1292,12 @@ def _parse_lines(text: str, origin: str = "paste") -> list[dict[str, Any]]:
                 ed_m = re.search(r"(?:19|20)\d{2}[-/\.]\d{1,2}[-/\.]\d{1,2}\s*\(([^)]+)\)", tail)
                 if ed_m:
                     issue = ed_m.group(1).strip()
-            else:
+            elif not tail.startswith("//") and tag != "EB/OL":
+                tail_no_doi = re.sub(r"\s*DOI\s*[:：]\s*\S+.*$", "", tail, flags=re.I)
                 # Volume(Issue): Pages — supports no-volume "2024(06):12-19", jump pages "912-920+955" / "12-18,35"
                 vip = re.search(
                     r"(?:(?:19|20)\d{2})\s*[,，\s]*(?P<vol>\d+)?(?:\((?P<iss>[^)]+)\))?\s*(?:[:：]\s*(?P<pg>\d+(?:[\-–]\d+)?(?:[\+,]\d+(?:[\-–]\d+)?)*))?",
-                    tail,
+                    tail_no_doi,
                 )
                 if vip:
                     volume = (vip.group("vol") or "").strip()
@@ -1212,7 +1306,7 @@ def _parse_lines(text: str, origin: str = "paste") -> list[dict[str, Any]]:
 
                 # Online-first [J/OL] without publication year before page range: "科研管理,1-12[2025-03-15]."
                 if not pages and tag == "J/OL":
-                    jol_m = re.search(r"[,，]\s*(\d+(?:[\-–]\d+)?)\s*(?:\[|\.)", tail)
+                    jol_m = re.search(r"[,，]\s*(\d+(?:[\-–]\d+)?)\s*(?:\[|\.)", tail_no_doi)
                     if jol_m:
                         pages = jol_m.group(1).strip()
         else:

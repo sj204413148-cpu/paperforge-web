@@ -274,3 +274,18 @@ system_settings = Table(
     Column("updated_by", Text, nullable=False, server_default=""),
     Column("updated_at", Float, nullable=False),
 )
+
+redemption_codes = Table(
+    "redemption_codes",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("code", Text, nullable=False, unique=True),
+    Column("credits", BigInteger, nullable=False),
+    Column("note", Text, nullable=False, server_default=""),
+    Column("created_by", Text, nullable=False, server_default=""),
+    Column("used_by", Text, nullable=True),
+    Column("used_at", Float, nullable=True),
+    Column("expires_at", Float, nullable=True),
+    Column("created_at", Float, nullable=False),
+    Index("idx_redeem_created", "created_at"),
+)

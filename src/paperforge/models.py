@@ -31,7 +31,7 @@ class GlossaryEntry(BaseModel):
 
 
 class ChapterSpec(BaseModel):
-    level: int = Field(default=1, ge=1, le=3)
+    level: int = Field(default=1, ge=1, le=4)
     heading: str = Field(..., min_length=1)
     words: int = Field(default=800, ge=100, le=10000)
     intent: str = Field(default="", description="本节要论证或交代的核心内容")
@@ -129,7 +129,7 @@ class ReferenceCreate(BaseModel):
 
 class SectionPatch(BaseModel):
     heading: str | None = None
-    level: int | None = Field(default=None, ge=1, le=3)
+    level: int | None = Field(default=None, ge=1, le=4)
     target_words: int | None = Field(default=None, ge=100, le=10000)
     intent: str | None = None
     content: str | None = None
@@ -241,3 +241,26 @@ class AdminSettingsUpdatePayload(BaseModel):
     min_start_credits: int | None = Field(default=None, ge=0, le=10000000)
     allow_signup: bool | None = None
     require_email_verification: bool | None = None
+
+
+class SectionPolishPayload(BaseModel):
+    selected_text: str = Field(..., min_length=1, max_length=6000)
+    action: Literal["polish", "expand", "shorten", "cite", "custom"] = Field(default="polish")
+    instruction: str = Field(default="", max_length=600)
+    context_before: str = Field(default="", max_length=800)
+    context_after: str = Field(default="", max_length=800)
+
+
+class SectionContinuePayload(BaseModel):
+    draft_text: str = Field(default="", max_length=20000)
+
+
+class RedeemCodeCreatePayload(BaseModel):
+    credits: int = Field(..., ge=1, le=100000000)
+    count: int = Field(default=1, ge=1, le=100)
+    note: str = Field(default="", max_length=120)
+    expires_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class RedeemCodeUsePayload(BaseModel):
+    code: str = Field(..., min_length=6, max_length=40)

@@ -29,7 +29,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
-from . import docprofiles
+from . import docprofiles, omml
 from .blob import blob_store
 from .config import DOC_TYPES, is_web_mode
 from .scholar import format_gbt7714
@@ -417,7 +417,8 @@ def _add_text_with_citations(p, text: str, tpl: dict[str, Any],
                     run = p.add_run(bseg[1:-1])
                     _set_run_font(run, cn_font, tpl["en_font"], size, italic=True)
                 elif bseg.startswith("$") and bseg.endswith("$") and len(bseg) > 2 and not re.fullmatch(r"\$\d+(?:\.\d+)?\$", bseg):
-                    _append_math_runs(p, bseg[1:-1], tpl, size)
+                    if not omml.append_omml_to_paragraph(p, bseg[1:-1]):
+                        _append_math_runs(p, bseg[1:-1], tpl, size)
                 else:
                     run = p.add_run(bseg)
                     _set_run_font(run, cn_font, tpl["en_font"], size)
@@ -512,7 +513,8 @@ def _add_equation_block(doc, formula: str, eq_no: str, tpl: dict[str, Any]) -> N
     p_l.paragraph_format.space_before = Pt(4)
     p_l.paragraph_format.space_after = Pt(4)
     p_l.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
-    _append_math_runs(p_l, formula.strip(), tpl, float(tpl["size"]))
+    if not omml.append_omml_to_paragraph(p_l, formula.strip()):
+        _append_math_runs(p_l, formula.strip(), tpl, float(tpl["size"]))
 
     p_r = c_right.paragraphs[0]
     p_r.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -883,8 +885,64 @@ def _add_abstracts(doc, project: dict[str, Any], abstract: dict[str, Any],
             p.add_run().add_break(WD_BREAK.PAGE)
 
 
+_CN_DIGITS = ("", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十")
+_HEADING_PREFIX_RE = re.compile(
+    r"^(?:第[一二三四五六七八九十百\d]+[章节部分]\s*|"
+    r"[一二三四五六七八九十百]+[、\.．]\s*|"
+    r"[（(][一二三四五六七八九十百\d]+[)）]\s*|"
+    r"\d+(?:\.\d+)*[\.、．]?\s+)"
+)
+
+
+def _cn_num(n: int) -> str:
+    if n <= 0:
+        return str(n)
+    if n <= 10:
+        return _CN_DIGITS[n]
+    if n < 20:
+        return "十" + _CN_DIGITS[n - 10]
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return _CN_DIGITS[tens] + "十" + _CN_DIGITS[ones]
+    return str(n)
+
+
+def _strip_heading_prefix(raw: str) -> str:
+    s = str(raw or "").strip()
+    return _HEADING_PREFIX_RE.sub("", s).strip() or s
+
+
+def _format_heading_for_template(
+    raw_heading: str,
+    level: int,
+    counters: list[int],
+    heading_style: str,
+) -> str:
+    """Format heading numbering according to template style idempotently."""
+    style = (heading_style or "").strip().lower()
+    if style not in ("numeric", "cn_arts"):
+        return str(raw_heading or "").strip()
+    lvl = max(1, min(4, int(level or 1)))
+    counters[lvl - 1] += 1
+    for i in range(lvl, 4):
+        counters[i] = 0
+    pure = _strip_heading_prefix(raw_heading)
+    if style == "numeric":
+        nums = [str(max(1, counters[i])) for i in range(lvl)]
+        return f"{'.'.join(nums)} {pure}"
+    # cn_arts: 一、 / （一） / 1. / （1）
+    n = counters[lvl - 1]
+    if lvl == 1:
+        return f"{_cn_num(n)}、{pure}"
+    if lvl == 2:
+        return f"（{_cn_num(n)}）{pure}"
+    if lvl == 3:
+        return f"{n}. {pure}"
+    return f"（{n}）{pure}"
+
+
 def _configure_toc_styles(doc, tpl: dict[str, Any]) -> None:
-    for lvl in (1, 2, 3):
+    for lvl in (1, 2, 3, 4):
         name = f"TOC {lvl}"
         try:
             st = doc.styles[name]
@@ -901,7 +959,8 @@ def _add_toc(doc, tpl: dict[str, Any], add_page_break: bool = False,
              sections: list[dict[str, Any]] | None = None,
              abstract: dict[str, Any] | None = None,
              refs: list[dict[str, Any]] | None = None,
-             meta: dict[str, Any] | None = None) -> None:
+             meta: dict[str, Any] | None = None,
+             display_headings: list[tuple[int, str]] | None = None) -> None:
     is_gznu = bool(tpl.get("header_text"))
     _configure_toc_styles(doc, tpl)
     toc_title_size = 16 if is_gznu else float(tpl["h1_size"])
@@ -913,15 +972,21 @@ def _add_toc(doc, tpl: dict[str, Any], add_page_break: bool = False,
     th.paragraph_format.first_line_indent = Pt(0)
     _set_run_font(th.add_run("目  录"), tpl["title_font"], tpl["en_font"], toc_title_size, True)
 
+    has_lvl4 = any(max(1, min(4, int(s.get("level") or 1))) >= 4 for s in (sections or []))
+    max_toc_lvl = 4 if has_lvl4 else 3
     preview_entries: list[tuple[int, str, str]] = []
     if is_gznu:
         if abstract and abstract.get("abstract_zh"):
             preview_entries.append((1, "摘要", ""))
         if abstract and abstract.get("abstract_en"):
             preview_entries.append((1, "Abstract", ""))
-        for s in sections or []:
-            lvl = max(1, min(3, int(s.get("level") or 1)))
-            preview_entries.append((lvl, str(s.get("heading") or "").strip(), ""))
+        if display_headings:
+            for lvl, txt in display_headings:
+                preview_entries.append((max(1, min(4, int(lvl or 1))), txt, ""))
+        else:
+            for s in sections or []:
+                lvl = max(1, min(4, int(s.get("level") or 1)))
+                preview_entries.append((lvl, str(s.get("heading") or "").strip(), ""))
         if refs:
             preview_entries.append((1, "参考文献", ""))
         if meta and meta.get("declaration"):
@@ -929,7 +994,11 @@ def _add_toc(doc, tpl: dict[str, Any], add_page_break: bool = False,
         if meta and meta.get("acknowledgements"):
             preview_entries.append((1, "致谢", ""))
 
-    toc_instr = 'TOC \\o "1-3" \\f C \\h \\z \\u' if is_gznu else 'TOC \\o "1-3" \\h \\z \\u'
+    toc_instr = (
+        f'TOC \\o "1-{max_toc_lvl}" \\f C \\h \\z \\u'
+        if is_gznu
+        else f'TOC \\o "1-{max_toc_lvl}" \\h \\z \\u'
+    )
 
     if not preview_entries:
         toc_p = doc.add_paragraph()
@@ -1218,17 +1287,28 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
     if is_gznu:
         _clear_header_footer(cover_sec)
 
-    # Normal & Heading styles
+    heading_style = str(tpl.get("heading_style") or "").strip().lower()
+    _counters_pre = [0, 0, 0, 0]
+    display_headings: list[tuple[int, str]] = []
+    for s in sections:
+        lvl = max(1, min(4, int(s.get("level") or 1)))
+        display_headings.append((
+            lvl,
+            _format_heading_for_template(str(s.get("heading") or ""), lvl, _counters_pre, heading_style),
+        ))
+
+    # Normal & Heading styles (1..4)
     _style_fonts(doc.styles["Normal"], tpl["body_font"], tpl["en_font"], float(tpl["size"]))
     heading_fonts = {
         1: str(tpl.get("h1_font") or tpl["title_font"]),
         2: str(tpl.get("h2_font") or tpl["title_font"]),
         3: str(tpl.get("h3_font") or tpl["title_font"]),
+        4: str(tpl.get("h4_font") or tpl.get("h3_font") or tpl["body_font"]),
     }
-    for lvl, key in ((1, "h1_size"), (2, "h2_size"), (3, "h3_size")):
+    for lvl, key in ((1, "h1_size"), (2, "h2_size"), (3, "h3_size"), (4, "h4_size")):
         st = doc.styles[f"Heading {lvl}"]
-        _style_fonts(st, heading_fonts[lvl], tpl["en_font"], float(tpl[key]), bold=True)
-        st.paragraph_format.space_before = Pt(0 if is_gznu else (12 if lvl == 1 else 8))
+        _style_fonts(st, heading_fonts[lvl], tpl["en_font"], float(tpl.get(key) or 12), bold=(lvl <= 3))
+        st.paragraph_format.space_before = Pt(0 if is_gznu else (12 if lvl == 1 else (8 if lvl == 2 else 6)))
         st.paragraph_format.space_after = Pt(0 if is_gznu else (8 if lvl == 1 else 6))
         st.paragraph_format.first_line_indent = Pt(0)
         if tpl.get("body_line_rule") == "exact":
@@ -1262,7 +1342,8 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
         if tpl.get("front_order") == "toc_first":
             if include_toc:
                 _add_toc(doc, tpl, add_page_break=include_abs,
-                         sections=sections, abstract=abstract, refs=refs, meta=meta)
+                         sections=sections, abstract=abstract, refs=refs, meta=meta,
+                         display_headings=display_headings)
             if include_abs:
                 _add_abstracts(doc, project, abstract, meta, tpl, add_page_break_after=False)
         else:
@@ -1270,7 +1351,8 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                 _add_abstracts(doc, project, abstract, meta, tpl, add_page_break_after=include_toc)
             if include_toc:
                 _add_toc(doc, tpl, add_page_break=False,
-                         sections=sections, abstract=abstract, refs=refs, meta=meta)
+                         sections=sections, abstract=abstract, refs=refs, meta=meta,
+                         display_headings=display_headings)
 
     # ---- 3. Body Section
     if is_gznu:
@@ -1298,17 +1380,16 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
     eq_idx = 0
     LAST_MISSING_FIGURES.clear()
 
-    for s in sections:
+    for s, (level, disp_heading) in zip(sections, display_headings):
         content = (s.get("content") or "").strip()
-        level = max(1, min(3, int(s.get("level") or 1)))
         if level == 1:
             chap_num += 1
             fig_idx = 0
             eq_idx = 0
-        hp = doc.add_heading(s["heading"], level=level)
+        hp = doc.add_heading(disp_heading, level=level)
         # Ensure heading font on run level for strict Word / WPS compatibility
         for r in hp.runs:
-            _set_run_font(r, heading_fonts[level], tpl["en_font"], float(tpl[f"h{level}_size"]), True)
+            _set_run_font(r, heading_fonts[level], tpl["en_font"], float(tpl.get(f"h{level}_size") or 12), level <= 3)
         if not content:
             continue
 
@@ -1510,7 +1591,7 @@ def build_markdown(project: dict[str, Any], sections: list[dict[str, Any]],
         lines += ["## Abstract", "", abstract["abstract_en"].strip(), "",
                   f"**Keywords:** {abstract.get('keywords_en', '')}", ""]
     for s in sections:
-        level = max(1, min(3, int(s.get("level") or 1)))
+        level = max(1, min(4, int(s.get("level") or 1)))
         lines += [f"{'#' * (level + 1)} {s['heading']}", ""]
         if (s.get("content") or "").strip():
             lines += [s["content"].strip(), ""]
