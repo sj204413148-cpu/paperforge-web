@@ -37,8 +37,12 @@ _PROTECTED_SPAN_RE = re.compile(
     re.S,
 )
 _MATH_INTERVAL_CTX_RE = re.compile(
-    r"(?:区间|归一化|范围|取值|属于|落入|映射|缩放|位于|处于|限定|定义域|值域|闭区间|∈|\bin)(?:在|到|为|是|于|内)?\s*$"
+    r"(?:区间|归一化|范围|取值|属于|落入|映射|缩放|位于|处于|限定|定义域|值域|闭区间|统计|频数|分布|采样|随机|均匀|阈值|参数|权重|∈|\bin)(?:在|到|为|是|于|内)?\s*$"
 )
+_MATH_INTERVAL_POST_RE = re.compile(
+    r"^\s*(?:的)?(?:频数|频率|分布|区间|范围|采样|随机|均匀|整数|实数|取值|内)"
+)
+_BROKEN_CITE_RE = re.compile(r"\[失效引用(?:#([A-Za-z0-9_\-]+))?\]")
 
 
 def _protected_ranges(text: str) -> list[tuple[int, int]]:
@@ -52,9 +56,30 @@ def _is_in_ranges(pos: int, ranges: list[tuple[int, int]]) -> bool:
     return False
 
 
+def _is_programming_ident_before_bracket(prefix: str) -> bool:
+    """Return True for code subscripts (a[1], arr[2], A[1], obj.items[1]), False for proper nouns (ResNet[2], BERT[1])."""
+    m = re.search(r"(\.?[A-Za-z_][A-Za-z0-9_]*)$", prefix)
+    if not m:
+        return False
+    ident = m.group(1)
+    if ident.startswith("."):
+        return True
+    raw = ident.lstrip(".")
+    if len(raw) == 1:
+        return True
+    if "_" in raw:
+        return True
+    if re.search(r"[A-Za-z]\d+$", raw):
+        return True
+    if raw.islower():
+        return True
+    return False
+
+
 def _is_likely_non_citation(text: str, match: re.Match[str], ranges: list[tuple[int, int]]) -> bool:
-    """Protect code blocks, inline code, LaTeX math, array subscripts like A[0], and intervals like [0, 1] / [1, 100]."""
+    """Protect code blocks, inline code, LaTeX math, array subscripts like A[0]/arr[1], and intervals like [0, 1] / [1, 100]."""
     start = match.start()
+    end = match.end()
     if _is_in_ranges(start, ranges):
         return True
     raw = match.group(1)
@@ -64,16 +89,20 @@ def _is_likely_non_citation(text: str, match: re.Match[str], ranges: list[tuple[
     # Any zero entry indicates array subscript [0] or mathematical interval [0, 1]
     if any(p.isdigit() and int(p) == 0 for p in parts):
         return True
-    # Subscript immediately following identifier: A[1], arr[2], x[0]
-    if start > 0 and re.match(r"[A-Za-z0-9_]", text[start - 1]):
-        # Only treat ASCII-identifier[n] as subscript (Chinese text before [1] is a real citation)
-        before_char = text[start - 1]
-        if before_char.isascii() and before_char.isalnum() or before_char == "_":
+    # Distinguish programming subscripts (arr[1], A[1], obj.x[2]) from academic proper nouns (ResNet[2], BERT[1,3])
+    if start > 0 and text[start - 1].isascii() and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        if _is_programming_ident_before_bracket(text[max(0, start - 32) : start]):
             return True
-    # Mathematical interval wording before a 2-number comma range like "归一化到 [1, 100]"
+    # Code assignment context directly around bracket
+    left_near = text[max(0, start - 3) : start]
+    right_near = text[end : end + 3]
+    if re.search(r"(?:==|!=|<=|>=|\+=|-=|=\s*)$", left_near) or re.search(r"^\s*(?:==|!=|\+=|-=|=(?!=))", right_near):
+        return True
+    # Mathematical/statistical interval wording around a 2-number comma range like "统计[1, 100]的频数"
     if len(parts) == 2 and all(p.isdigit() for p in parts):
-        ctx = text[max(0, start - 16) : start].strip()
-        if _MATH_INTERVAL_CTX_RE.search(ctx):
+        ctx_pre = text[max(0, start - 16) : start].strip()
+        ctx_post = text[end : end + 12]
+        if _MATH_INTERVAL_CTX_RE.search(ctx_pre) or _MATH_INTERVAL_POST_RE.search(ctx_post):
             return True
     return False
 
@@ -143,12 +172,25 @@ def check_consistency(
     issues: list[dict[str, Any]] = []
     glossary = extract_glossary(project)
 
-    # 1. Dynamic glossary terminology consistency
+    # 1. Dynamic glossary terminology consistency (mask canonical terms first, matching fix_terms_in_text)
+    canon_terms = sorted(
+        {str(e.get("canonical") or "").strip() for e in glossary if str(e.get("canonical") or "").strip()},
+        key=len,
+        reverse=True,
+    )
+
+    def _mask_canons(raw_text: str) -> str:
+        masked = raw_text or ""
+        for idx, c_term in enumerate(canon_terms):
+            masked = _term_pattern(c_term).sub(f"\x00CT{idx}\x00", masked)
+        return masked
+
+    masked_secs = [(s["heading"], _mask_canons(s.get("content") or "")) for s in sections]
     for entry in glossary:
         canon = entry["canonical"]
         for variant in entry["variants"]:
             pat = _term_pattern(variant)
-            hit_secs = [s["heading"] for s in sections if pat.search(s.get("content") or "")]
+            hit_secs = [h for h, mtext in masked_secs if pat.search(mtext)]
             if hit_secs:
                 issues.append({
                     "type": "术语",
@@ -221,14 +263,14 @@ def check_consistency(
     valid_cited = sorted(c for c in cited_set if 1 <= c <= ref_count)
     uncited = [i for i in range(1, ref_count + 1) if i not in cited_set]
 
-    if "[失效引用]" in full_body:
+    if _BROKEN_CITE_RE.search(full_body):
         issues.append({
             "type": "引用",
             "severity": "error",
             "section": "",
             "sections": [],
-            "detail": "正文包含 [失效引用] 标记（对应参考文献已被删除或取消勾选）",
-            "fix": "请逐处核对并补充或删除已失效的引用表述",
+            "detail": "正文包含 [失效引用] 标记（对应参考文献已被删除或取消勾选，重新勾选原文献可自动恢复）",
+            "fix": "请重新勾选对应文献或逐处核对并修正失效的引用表述",
         })
     if bad_cites:
         issues.append({
@@ -367,6 +409,16 @@ def check_consistency(
             recommended_items.append("尚未填写英文摘要（Abstract）")
 
     if tpl.get("school_name") == "贵州师范大学":
+        doc_type_cur = str(project.get("doc_type") or "")
+        if tpl.get("export_mode") == "gznu_proposal_table" and doc_type_cur != "开题报告":
+            issues.append({
+                "type": "校级规范",
+                "severity": "warning",
+                "section": "",
+                "sections": [],
+                "detail": f"文种「{doc_type_cur}」与所选模板「{tpl.get('name')}（开题报告表格版）」不匹配，建议切换对应论文模板",
+                "fix": "请在导出前选择与文种一致的学校模板",
+            })
         cover_labels = [
             ("student_name", "姓名"),
             ("student_id", "学号"),
@@ -476,7 +528,7 @@ def fix_terms(project_id: str) -> dict[str, Any]:
         c0 = s.get("content") or ""
         c1, n = fix_terms_in_text(c0, glossary)
         if n > 0 and c1 != c0:
-            storage.update_section(s["id"], {"content": c1})
+            storage.update_section(s["id"], {"content": c1}, snapshot_reason="auto_clean")
             modified += 1
             total_repl += n
     return {
@@ -527,32 +579,52 @@ def remap_citations(
     mapping: dict[int, int],
     *,
     removed_marker: str = "",
+    removed_markers: dict[int, str] | None = None,
+    restore_tag_map: dict[str, int] | None = None,
 ) -> str:
     """Rewrite citation markers using an old->new number mapping while protecting non-citations.
 
-    When removed_marker is provided (e.g. '[失效引用]'), references whose target was removed
-    are flagged instead of silently disappearing or shifting to a different paper.
+    When removed_markers (per-index tagged markers like '[失效引用#ab12cd34]') or removed_marker
+    is provided, removed references leave traceable markers so re-checking restores the index.
     """
     if not text:
         return text
-    ranges = _protected_ranges(text)
+    src = text
+    ranges = _protected_ranges(src)
 
     def _repl(match: re.Match[str]) -> str:
-        if _is_likely_non_citation(text, match, ranges):
+        if _is_likely_non_citation(src, match, ranges):
             return match.group(0)
         expanded, ok = _expand_citation_group(match.group(1))
         if not ok:
             return match.group(0)
         new_nums = [mapping[n] for n in expanded if n in mapping]
-        had_removed = any(n not in mapping for n in expanded)
+        removed_tags = [
+            (removed_markers or {}).get(n, removed_marker)
+            for n in expanded
+            if n not in mapping
+        ]
+        removed_tags = [t for t in removed_tags if t]
         packed = compress_citation_numbers(new_nums)
-        if packed and had_removed and removed_marker:
-            return f"[{packed}]{removed_marker}"
+        tail = "".join(dict.fromkeys(removed_tags))
+        if packed and tail:
+            return f"[{packed}]{tail}"
         if packed:
             return f"[{packed}]"
-        return removed_marker if had_removed else ""
+        return tail
 
-    return _BRACKET_RE.sub(_repl, text)
+    # Remap existing numeric citations FIRST, then restore broken tagged markers so restored
+    # numbers (already in new index space) are never remapped a second time.
+    remapped = _BRACKET_RE.sub(_repl, src)
+    if restore_tag_map:
+        def _restore(m: re.Match[str]) -> str:
+            tag = m.group(1) or ""
+            if tag and tag in restore_tag_map:
+                return f"[{restore_tag_map[tag]}]"
+            return m.group(0)
+
+        remapped = _BROKEN_CITE_RE.sub(_restore, remapped)
+    return remapped
 
 
 def first_appearance_order(texts: list[str], ref_count: int) -> list[int]:

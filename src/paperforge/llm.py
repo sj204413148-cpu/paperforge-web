@@ -27,7 +27,7 @@ class _SSRFSafeAsyncBackend(AnyIOBackend):
         socket_options: Any = None,
     ) -> Any:
         try:
-            pinned_ip = crypto.resolve_and_validate_public_ip(host, port)
+            pinned_ip = await asyncio.to_thread(crypto.resolve_and_validate_public_ip, host, port)
         except ValueError as exc:
             raise LLMError(str(exc)) from exc
         return await super().connect_tcp(

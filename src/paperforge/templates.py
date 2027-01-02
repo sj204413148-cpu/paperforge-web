@@ -328,6 +328,7 @@ def extract_template_from_docx(data: bytes, name: str = "", description: str = "
     en_counter: Counter[str] = Counter()
     size_counter: Counter[float] = Counter()
     line_samples: list[float] = []
+    exact_line_samples: list[float] = []
     indent_samples: list[float] = []
 
     for p in doc.paragraphs[:180]:
@@ -350,15 +351,22 @@ def extract_template_from_docx(data: bytes, name: str = "", description: str = "
         pf = p.paragraph_format
         if pf.line_spacing is not None:
             try:
-                ls = float(pf.line_spacing)
-                if 1.0 <= ls <= 3.0:
-                    line_samples.append(round(ls, 2))
+                from docx.enum.text import WD_LINE_SPACING
+
+                if pf.line_spacing_rule == WD_LINE_SPACING.EXACTLY and hasattr(pf.line_spacing, "pt"):
+                    pt_val = round(float(pf.line_spacing.pt), 1)
+                    if 8.0 <= pt_val <= 48.0:
+                        exact_line_samples.append(pt_val)
+                else:
+                    ls = float(pf.line_spacing)
+                    if 1.0 <= ls <= 3.0:
+                        line_samples.append(round(ls, 2))
             except Exception:
                 pass
         if pf.first_line_indent is not None:
             try:
                 ind_pt = float(pf.first_line_indent.pt)
-                if 6 <= ind_pt <= 48:
+                if 0 <= ind_pt <= 48:
                     indent_samples.append(ind_pt)
             except Exception:
                 pass
@@ -382,13 +390,18 @@ def extract_template_from_docx(data: bytes, name: str = "", description: str = "
         out["size"] = round(float(doc.styles["Normal"].font.size.pt), 1)
         extracted.append("正文字号")
 
-    if line_samples:
+    if exact_line_samples:
+        out["body_line_rule"] = "exact"
+        out["body_line_pt"] = Counter(exact_line_samples).most_common(1)[0][0]
+        extracted.append("固定行距")
+    elif line_samples:
         out["line"] = round(max(1.0, min(2.5, Counter(line_samples).most_common(1)[0][0])), 2)
         extracted.append("行距")
 
     if indent_samples:
         base_sz = float(out["size"] or 12)
-        est_chars = round(Counter(indent_samples).most_common(1)[0][0] / max(8.0, base_sz) * 2) / 2
+        mode_pt = Counter(indent_samples).most_common(1)[0][0]
+        est_chars = 0.0 if mode_pt == 0 else (round(mode_pt / max(8.0, base_sz) * 2) / 2)
         out["indent"] = max(0.0, min(4.0, est_chars))
         extracted.append("首行缩进")
 

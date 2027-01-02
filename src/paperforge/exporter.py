@@ -14,11 +14,14 @@ Guizhou Normal University (GZNU) undergraduate thesis format:
 """
 from __future__ import annotations
 
+import base64
 import datetime as _dt
 from io import BytesIO
+import mimetypes
 import re
 from pathlib import Path
 from typing import Any
+import zipfile
 
 from docx import Document
 from docx.enum.section import WD_SECTION
@@ -29,7 +32,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
-from . import docprofiles, omml
+from . import __version__, docprofiles, omml
+from . import consistency as _consistency
 from .blob import blob_store
 from .config import DOC_TYPES, is_web_mode
 from .scholar import format_gbt7714
@@ -395,33 +399,45 @@ def _add_text_with_citations(p, text: str, tpl: dict[str, Any],
                              cn_font: str | None = None, size: float | None = None) -> None:
     size = size or float(tpl["size"])
     cn_font = cn_font or tpl["body_font"]
-    # Strip inline markdown backticks for clean Word typography (e.g., `Spring Boot` -> Spring Boot)
-    text = re.sub(r"`([^`]+)`", r"\1", text)
-    for seg in CITE_RE.split(text):
-        if not seg:
+    # Split inline code spans first so `arr[1]` or `a*b` inside backticks is never superscripted or italicized
+    for part in re.split(r"(`[^`\n]+`)", text):
+        if not part:
             continue
-        is_cite = bool(CITE_RE.fullmatch(seg))
-        if is_cite:
-            run = p.add_run(seg)
+        if part.startswith("`") and part.endswith("`") and len(part) >= 2:
+            run = p.add_run(part[1:-1])
+            _set_run_font(run, cn_font, tpl["en_font"], size)
+            continue
+        ranges = _consistency._protected_ranges(part)
+        pos = 0
+        for m in CITE_RE.finditer(part):
+            if _consistency._is_likely_non_citation(part, m, ranges):
+                continue
+            if m.start() > pos:
+                _append_inline_styled(p, part[pos : m.start()], tpl, cn_font, size)
+            run = p.add_run(m.group(1))
             _set_run_font(run, cn_font, tpl["en_font"], min(size, 10.5))
             run.font.superscript = True
+            pos = m.end()
+        if pos < len(part):
+            _append_inline_styled(p, part[pos:], tpl, cn_font, size)
+
+
+def _append_inline_styled(p, seg: str, tpl: dict[str, Any], cn_font: str, size: float) -> None:
+    for bseg in re.split(r"(\*\*[^*]+\*\*|\*[^*\n]+\*|\$[^\$\n]{1,120}?\$)", seg):
+        if not bseg:
+            continue
+        if bseg.startswith("**") and bseg.endswith("**") and len(bseg) > 4:
+            run = p.add_run(bseg[2:-2])
+            _set_run_font(run, cn_font, tpl["en_font"], size, bold=True)
+        elif bseg.startswith("*") and bseg.endswith("*") and len(bseg) > 2:
+            run = p.add_run(bseg[1:-1])
+            _set_run_font(run, cn_font, tpl["en_font"], size, italic=True)
+        elif bseg.startswith("$") and bseg.endswith("$") and len(bseg) > 2 and not re.fullmatch(r"\$\d+(?:\.\d+)?\$", bseg):
+            if not omml.append_omml_to_paragraph(p, bseg[1:-1]):
+                _append_math_runs(p, bseg[1:-1], tpl, size)
         else:
-            # Handle inline **bold**, *italic*, and $math$ cleanly (skip bare currency like $100)
-            for bseg in re.split(r"(\*\*[^*]+\*\*|\*[^*\n]+\*|\$[^\$\n]{1,120}?\$)", seg):
-                if not bseg:
-                    continue
-                if bseg.startswith("**") and bseg.endswith("**") and len(bseg) > 4:
-                    run = p.add_run(bseg[2:-2])
-                    _set_run_font(run, cn_font, tpl["en_font"], size, bold=True)
-                elif bseg.startswith("*") and bseg.endswith("*") and len(bseg) > 2:
-                    run = p.add_run(bseg[1:-1])
-                    _set_run_font(run, cn_font, tpl["en_font"], size, italic=True)
-                elif bseg.startswith("$") and bseg.endswith("$") and len(bseg) > 2 and not re.fullmatch(r"\$\d+(?:\.\d+)?\$", bseg):
-                    if not omml.append_omml_to_paragraph(p, bseg[1:-1]):
-                        _append_math_runs(p, bseg[1:-1], tpl, size)
-                else:
-                    run = p.add_run(bseg)
-                    _set_run_font(run, cn_font, tpl["en_font"], size)
+            run = p.add_run(bseg)
+            _set_run_font(run, cn_font, tpl["en_font"], size)
 
 
 def _remove_table_borders(table) -> None:
@@ -1124,6 +1140,7 @@ def _build_gznu_proposal_docx(
     out_path: Path | None = None,
 ) -> Path:
     """Export official GZNU Annex 1 standard 4x8 merged-cell proposal report (.docx)."""
+    LAST_MISSING_FIGURES.clear()
     meta = project.get("meta") or {}
     fields = (meta.get("doc_fields") or {}) if isinstance(meta.get("doc_fields"), dict) else {}
     doc = Document()
@@ -1214,6 +1231,27 @@ def _build_gznu_proposal_docx(
             _add_body_p(heading, bold=True, size=10.5)
         content = str(s.get("content") or "").strip()
         for blk in re.split(r"\n\s*\n", content):
+            stripped_blk = blk.strip()
+            img_m = IMG_RE.match(stripped_blk)
+            if img_m:
+                cap, target = img_m.group(1).strip(), img_m.group(2).strip()
+                img_path = _resolve_figure_path(target, owner, str(project["id"]))
+                if img_path is None:
+                    LAST_MISSING_FIGURES.append(cap or target)
+                    _add_body_p(f"【插图缺失：{cap or target}】", indent=21, size=10.5)
+                else:
+                    p = body_cell.paragraphs[0] if first_p else body_cell.add_paragraph()
+                    first_p = False
+                    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
+                    try:
+                        p.add_run().add_picture(str(img_path), width=Cm(12.5))
+                    except Exception:
+                        LAST_MISSING_FIGURES.append(cap or target)
+                        _set_run_font(p.add_run(f"【插图无法嵌入：{cap or target}】"), "宋体", tpl["en_font"], 10.5)
+                    if cap:
+                        _add_body_p(f"图：{cap}", size=9.5)
+                continue
             cleaned = re.sub(r"\s*\n\s*", "", blk).strip()
             if cleaned:
                 _add_body_p(cleaned, indent=21, size=10.5)
@@ -1566,12 +1604,54 @@ def _yaml_str(v: str) -> str:
     return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def build_markdown(project: dict[str, Any], sections: list[dict[str, Any]],
-                   refs: list[dict[str, Any]], out_path: Path | None = None,
-                   user_id: str | None = None) -> Path:
-    owner = str(user_id or project.get("user_id") or "local")
+def _rewrite_md_figures(
+    text: str,
+    owner: str,
+    pid: str,
+    *,
+    figure_mode: str = "base64",
+    collected_files: dict[str, Path] | None = None,
+) -> str:
+    """Resolve figure://<stored> references for portable Markdown or Markdown+Zip exports."""
+    if not text or "figure://" not in text:
+        return text
+
+    def _repl(m: re.Match[str]) -> str:
+        cap = m.group(1)
+        target = m.group(2).strip()
+        if not target.startswith("figure://"):
+            return m.group(0)
+        img_path = _resolve_figure_path(target, owner, pid)
+        if img_path is None:
+            LAST_MISSING_FIGURES.append(cap or target)
+            return f"【图片缺失：{cap or target}】"
+        if figure_mode == "zip":
+            rel_name = img_path.name
+            if collected_files is not None:
+                collected_files[rel_name] = img_path
+            return f"![{cap}](./figures/{rel_name})"
+        if figure_mode == "raw":
+            return m.group(0)
+        # Default: self-contained data URI so local Markdown editors render without broken links
+        mime = mimetypes.guess_type(img_path.name)[0] or "image/png"
+        b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+        return f"![{cap}](data:{mime};base64,{b64})"
+
+    return re.sub(r"!\[(.*?)\]\((figure://[^)\s]+)\)", _repl, text)
+
+
+def _render_markdown_text(
+    project: dict[str, Any],
+    sections: list[dict[str, Any]],
+    refs: list[dict[str, Any]],
+    owner: str,
+    *,
+    figure_mode: str = "base64",
+    collected_files: dict[str, Path] | None = None,
+) -> str:
     meta = project.get("meta") or {}
     abstract = meta.get("abstract") or {}
+    pid = str(project["id"])
     lines = [
         "---",
         f"title: {_yaml_str(project.get('title', ''))}",
@@ -1593,17 +1673,55 @@ def build_markdown(project: dict[str, Any], sections: list[dict[str, Any]],
     for s in sections:
         level = max(1, min(4, int(s.get("level") or 1)))
         lines += [f"{'#' * (level + 1)} {s['heading']}", ""]
-        if (s.get("content") or "").strip():
-            lines += [s["content"].strip(), ""]
+        content = (s.get("content") or "").strip()
+        if content:
+            content = _rewrite_md_figures(
+                content, owner, pid, figure_mode=figure_mode, collected_files=collected_files,
+            )
+            lines += [content, ""]
     if refs:
         lines += ["## 参考文献", ""]
         lines += [format_gbt7714(r, i) for i, r in enumerate(refs, 1)]
         lines.append("")
-    if meta.get("declaration"):
-        lines += ["## 诚信声明", "", str(meta["declaration"]).strip(), ""]
+    declaration_text = str(meta.get("declaration") or "").strip()
+    if not declaration_text:
+        tpl_now = get_template(project.get("school_template"), user_id=owner)
+        if tpl_now.get("auto_declaration") and project.get("doc_type") == "毕业初稿":
+            declaration_text = GZNU_DECLARATION_TEXT
+    if declaration_text:
+        lines += ["## 诚信声明", "", declaration_text, ""]
     if meta.get("acknowledgements"):
         lines += ["## 致谢", "", str(meta["acknowledgements"]).strip(), ""]
+    return "\n".join(lines)
+
+
+def build_markdown(project: dict[str, Any], sections: list[dict[str, Any]],
+                   refs: list[dict[str, Any]], out_path: Path | None = None,
+                   user_id: str | None = None, figure_mode: str = "base64") -> Path:
+    owner = str(user_id or project.get("user_id") or "local")
+    LAST_MISSING_FIGURES.clear()
+    md_text = _render_markdown_text(project, sections, refs, owner, figure_mode=figure_mode)
     out = out_path or blob_store.target_path("exports", owner, str(project["id"]), f"{project['id']}.md")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join(lines), encoding="utf-8")
+    out.write_text(md_text, encoding="utf-8")
+    return out
+
+
+def build_markdown_zip(project: dict[str, Any], sections: list[dict[str, Any]],
+                       refs: list[dict[str, Any]], out_path: Path | None = None,
+                       user_id: str | None = None) -> Path:
+    """Export a portable .zip containing the Markdown file (./figures/ links) and all referenced images."""
+    owner = str(user_id or project.get("user_id") or "local")
+    LAST_MISSING_FIGURES.clear()
+    collected: dict[str, Path] = {}
+    md_text = _render_markdown_text(
+        project, sections, refs, owner, figure_mode="zip", collected_files=collected,
+    )
+    out = out_path or blob_store.target_path("exports", owner, str(project["id"]), f"{project['id']}.zip")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    safe_stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(project.get("title") or "paper")).strip(". ")[:60] or "paper"
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"{safe_stem}.md", md_text.encode("utf-8"))
+        for name, img_path in collected.items():
+            zf.write(img_path, arcname=f"figures/{name}")
     return out

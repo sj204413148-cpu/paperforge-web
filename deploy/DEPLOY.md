@@ -1,4 +1,4 @@
-# 文枢（PaperForge v2.4）服务器一键部署指南（Docker Compose）
+# 文枢（PaperForge v2.6.1）服务器一键部署指南（Docker Compose）
 
 ## 1. 准备服务器环境
 
@@ -55,34 +55,45 @@ docker compose --env-file .env.web logs -f api worker
 6. 重启网关与 API：
 
 ```bash
-docker compose up -d nginx api
+docker compose --env-file .env.web up -d nginx api
 ```
 
-## 5. 常用运维命令
+## 5. 版本升级与命名卷权限迁移（旧版 root 镜像 → UID 10001）
+
+新版本容器以非 root 用户 `paperforge (10001:10001)` 运行。若您是从旧版 `root` 镜像升级，务必先为历史命名卷 `app_blobs` 修正属主，否则上传图片/导出文件可能报权限不足：
+
+```bash
+git pull
+docker compose --env-file .env.web build api worker
+docker compose --env-file .env.web run --rm --user 0 --entrypoint sh api -c "mkdir -p /app/data/uploads /app/data/exports /app/data/figures /app/data/templates && chown -R 10001:10001 /app/data"
+docker compose --env-file .env.web up -d
+```
+
+## 6. 常用运维命令
 
 ```bash
 # 查看日志
-docker compose logs -f api worker nginx
+docker compose --env-file .env.web logs -f api worker nginx
 
 # 命令行手动创建/提权管理员
-docker compose exec api paperforge create-admin --email admin2@example.com --password YourStrongPassword
+docker compose --env-file .env.web exec api paperforge create-admin --email admin2@example.com --password YourStrongPassword
 
 # 命令行手动发放积分
-docker compose exec api paperforge grant-credits --email user@example.com --amount 20000 --reason "活动赠送"
+docker compose --env-file .env.web exec api paperforge grant-credits --email user@example.com --amount 20000 --reason "活动赠送"
 
 # 数据库备份
-docker compose exec -T postgres pg_dump -U paperforge paperforge > backup_$(date +%F).sql
+docker compose --env-file .env.web exec -T postgres pg_dump -U paperforge paperforge > backup_$(date +%F).sql
 
 # 数据库恢复
-cat backup_YYYY-MM-DD.sql | docker compose exec -T postgres psql -U paperforge paperforge
+cat backup_YYYY-MM-DD.sql | docker compose --env-file .env.web exec -T postgres psql -U paperforge paperforge
 
 # 数据库定时备份脚本（默认保留 7 天）
 sh deploy/backup_pg.sh
 
 # 清理过期令牌、验证码、历史任务事件与旧导出文件
-docker compose exec api paperforge cleanup --days 30 --export-days 7
+docker compose --env-file .env.web exec api paperforge cleanup --days 30 --export-days 7
 
 # 更新版本
 git pull
-docker compose up -d --build
+docker compose --env-file .env.web up -d --build
 ```

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Verify Alembic migrations from scratch
+        env:
+          DATABASE_URL: sqlite:////tmp/ci_alembic_check.db
+        run: |
+          alembic upgrade head
+          rm -f /tmp/ci_alembic_check.db
+
+      - name: Check JavaScript syntax
+        run: |
+          for f in web/js/*.js web/js/modules/*.js; do
+            [ -f "$f" ] && node --check "$f"
+          done
+
+      - name: Run pytest suite
+        run: pytest -v

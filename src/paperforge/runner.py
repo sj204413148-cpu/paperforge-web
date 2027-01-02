@@ -190,6 +190,8 @@ class AgentRunner:
         self.billing_mode = billing_mode
         self.client = AsyncLLMClient(cfg) if llm_ready(cfg) else None
         self.quota_exhausted = False
+        self._has_partial_issue = False
+        self._partial_messages: list[str] = []
 
     def _check_abort(self) -> None:
         if event_bus.is_cancel_requested(self.job_id):
@@ -301,6 +303,8 @@ class AgentRunner:
 
     # ---------------------------------------------------------------- main loop
     async def run(self) -> None:
+        self._has_partial_issue = False
+        self._partial_messages: list[str] = []
         await event_bus.publish(
             self.job_id,
             "job_start",
@@ -340,6 +344,8 @@ class AgentRunner:
                 manifest=orchestrator.pipeline_manifest(self.pid),
                 credits_used=credits_used,
                 balance_after=balance_after,
+                partial=self._has_partial_issue,
+                message="；".join(self._partial_messages) if self._has_partial_issue else "",
             )
         except (asyncio.CancelledError, JobCancelled):
             storage.update_job(self.job_id, status="cancelled", finished_at=time.time())
@@ -434,15 +440,14 @@ class AgentRunner:
                 )
                 # Protect original manuscript when output is truncated by max_tokens
                 if str(res.finish_reason or "").lower() == "length":
-                    proj_now = self._project()
-                    meta_now = dict(proj_now.get("meta") or {})
-                    trunc = dict(meta_now.get("truncated_drafts") or {})
-                    trunc[task["task_id"]] = {
-                        "sections": [s["heading"] for s in task["sections"]],
-                        "content": res.content,
-                        "ts": time.time(),
-                    }
-                    storage.update_project_meta(self.pid, {"truncated_drafts": trunc})
+                    orchestrator.append_truncated_draft(
+                        self.pid,
+                        job_id=self.job_id,
+                        task_id=task["task_id"],
+                        sections=task["sections"],
+                        content=res.content,
+                        stage="write",
+                    )
                     msg = f"模型输出因长度上限截断（finish_reason=length），已保存候选稿并保留原稿，请续写或调高 max_tokens：{heads}"
                     await self._agent_event("write", "error", msg, agent=name, task_id=task["task_id"], truncated=True)
                     return {"task_id": task["task_id"], "ok": False, "truncated": True, "filled": 0, "error": msg}
@@ -490,9 +495,14 @@ class AgentRunner:
         failed = [r for r in results if not r["ok"]]
         if failed and len(failed) == len(results):
             raise RuntimeError(f"所有写作任务均失败：{failed[0]['error']}")
+        if failed:
+            self._has_partial_issue = True
+            self._partial_messages.append(f"写作阶段部分完成：{len(results) - len(failed)}/{len(results)} 个分片成功，{len(failed)} 个分片失败或被截断")
         return {
             "tasks": len(tasks),
             "failed": len(failed),
+            "partial": bool(failed),
+            "failed_tasks": [r["task_id"] for r in failed],
             "filled": sum(r.get("filled", 0) for r in results),
         }
 
@@ -523,6 +533,7 @@ class AgentRunner:
         revised: list[str] = []
 
         pending_revs: list[str] = []
+        truncated_rev_ids: list[str] = []
         if self.client is not None and not self.quota_exhausted:
             grouped = orchestrator.issues_by_section(self.pid, review, machine)
             ref_count = len(storage.list_references(self.pid, selected_only=True))
@@ -541,19 +552,41 @@ class AgentRunner:
                     grouped.setdefault(s["id"], [{"type": "润色", "detail": "按审稿结论精修", "fix": "优化表达与论证衔接"}])
             targets = all_targets[:MAX_REVISE_SECTIONS]
             pending_revs = [s["id"] for s in all_targets[MAX_REVISE_SECTIONS:]]
-            storage.update_project_meta(self.pid, {"pending_revisions": pending_revs})
 
             async def _revise(sec: dict[str, Any]) -> None:
                 name = f"编辑·{sec['heading'][:12]}"
                 p = prompts.build_section_revision_prompt(proj, sec, grouped[sec["id"]], ref_count)
                 await self._agent_event("edit", "start", f"返修：{sec['heading']}", agent=name, prompt=p)
                 try:
-                    text = orchestrator.clean_body(await self._chat_text(
+                    res = await self._chat_text_result(
                         "edit", prompts.system_prompt("edit"), p, temperature=0.5,
                         max_tokens=min(8000, int(sec["target_words"]) * 2 + 600),
-                    ))
+                    )
+                    if str(res.finish_reason or "").lower() == "length":
+                        orchestrator.append_truncated_draft(
+                            self.pid,
+                            job_id=self.job_id,
+                            task_id=f"REV-{sec['id'][:6]}",
+                            sections=[sec],
+                            content=res.content,
+                            stage="edit",
+                        )
+                        truncated_rev_ids.append(sec["id"])
+                        self._has_partial_issue = True
+                        self._partial_messages.append(f"返修「{sec['heading']}」因长度上限截断，已保留原稿")
+                        await self._agent_event(
+                            "edit", "error",
+                            f"返修输出因长度上限截断（finish_reason=length），已保存候选稿并保留原稿：{sec['heading']}",
+                            agent=name, truncated=True,
+                        )
+                        return
+                    text = orchestrator.clean_body(res.content)
                     if consistency.count_chars(text) >= MIN_CHARS_FOR_REVISION:
-                        storage.update_section(sec["id"], {"content": text, "status": "done"})
+                        storage.update_section(
+                            sec["id"],
+                            {"content": text, "status": "done"},
+                            snapshot_reason="ai_edit",
+                        )
                         revised.append(sec["heading"])
                         await self._agent_event("edit", "done", f"已返修：{sec['heading']}", agent=name)
                     else:
@@ -576,6 +609,8 @@ class AgentRunner:
                         await _revise(s)
                 else:
                     await asyncio.gather(*(_revise(s) for s in targets))
+            pending_revs = list(dict.fromkeys(truncated_rev_ids + pending_revs))
+            storage.update_project_meta(self.pid, {"pending_revisions": pending_revs})
 
         fin = orchestrator.finalize_text(self.pid, auto_fix_terms=True)
         await self._agent_event(
@@ -599,11 +634,16 @@ class AgentRunner:
                 await self._agent_event("edit", "error", f"摘要生成失败：{exc}", agent="摘要编辑")
         if self.quota_exhausted:
             raise billing.InsufficientCreditsError("平台积分余额已耗尽，已完成返修已保留。请补充额度或开启 BYOK 继续。")
-        if not abstract_ok:
-            storage.update_project_meta(self.pid, {"edited_at": time.time()})
-            secs_now = storage.list_sections(self.pid)
-            has_body = any(consistency.count_chars(s.get("content") or "") >= 30 for s in secs_now)
-            if has_body and self.client is None:
-                storage.update_project(self.pid, {"status": "ready"})
+        storage.update_project_meta(self.pid, {"edited_at": time.time()})
+        secs_now = storage.list_sections(self.pid)
+        has_body = any(consistency.count_chars(s.get("content") or "") >= 30 for s in secs_now)
+        if not abstract_ok and has_body and self.client is None and not pending_revs and not truncated_rev_ids:
+            storage.update_project(self.pid, {"status": "ready"})
 
-        return {"revised": revised, "pending_revisions": pending_revs, "abstract": abstract_ok, **fin}
+        return {
+            "revised": revised,
+            "pending_revisions": pending_revs,
+            "truncated_revisions": truncated_rev_ids,
+            "abstract": abstract_ok,
+            **fin,
+        }

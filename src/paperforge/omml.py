@@ -119,6 +119,12 @@ _MATRIX_DELIMS: dict[str, tuple[str, str]] = {
     "Vmatrix": ("‖", "‖"),
     "Bmatrix": ("{", "}"),
     "matrix": ("", ""),
+    "cases": ("{", ""),
+    "aligned": ("", ""),
+    "align": ("", ""),
+    "align*": ("", ""),
+    "gathered": ("", ""),
+    "array": ("", ""),
 }
 
 _TEXT_CMDS = {"text", "textrm", "mathrm", "operatorname", "mbox"}
@@ -435,11 +441,30 @@ class _LatexParser:
             self.pos = end_idx + len(end_marker)
 
         if env in _MATRIX_DELIMS:
-            rows_raw = [r.strip() for r in re.split(r"\\\\", body_raw) if r.strip()]
+            cleaned_body = body_raw
+            if env == "array":
+                # Strip leading column alignment spec such as {lcr}
+                cleaned_body = re.sub(r"^\s*\{[^}]*\}", "", cleaned_body, count=1)
+            rows_raw = [r.strip() for r in re.split(r"\\\\", cleaned_body) if r.strip()]
+            col_count = max((len(r.split("&")) for r in rows_raw), default=1)
             m_el = _m("m")
+            if env in ("cases", "aligned", "align", "align*"):
+                mpr = _m("mPr")
+                mcs = _m("mcs")
+                for _ci in range(col_count):
+                    mc = _m("mc")
+                    mcpr = _m("mcPr")
+                    mcpr.append(_m("count", val="1"))
+                    mcpr.append(_m("mcJc", val="left"))
+                    mc.append(mcpr)
+                    mcs.append(mc)
+                mpr.append(mcs)
+                m_el.append(mpr)
             for row_s in rows_raw:
                 mr = _m("mr")
                 cells = [c.strip() for c in row_s.split("&")]
+                while len(cells) < col_count:
+                    cells.append("")
                 for cell_s in cells:
                     mr.append(_m_group("e", _LatexParser(cell_s).parse_nodes()))
                 m_el.append(mr)

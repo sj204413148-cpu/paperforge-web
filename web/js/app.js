@@ -1,5 +1,10 @@
-/* PaperForge v2 — Zero-build Modular Native JS Workbench */
-(() => {
+/* 文枢 v2.6.1 — 零构建原生 ES Module 主工作台入口 */
+import { createOnboardingModule } from './modules/onboarding.js?v=2.6.1';
+import { createLiteratureModule } from './modules/literature.js?v=2.6.1';
+import { createAccountAdminModule } from './modules/account_admin.js?v=2.6.1';
+import { createEditorToolsModule } from './modules/editor_tools.js?v=2.6.1';
+import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1';
+
   'use strict';
 
   const U = window.WenshuUtils || {};
@@ -29,7 +34,7 @@
     projQuery: '',
     projOffset: 0,
     projPageSize: 30,
-    llmVerified: false,
+    llmVerifiedSig: '',
     editorMode: 'edit',
     polishCtx: null,
     project: null,
@@ -44,7 +49,9 @@
     activeTab: 'plan',
     selectedSecId: null,
     searchResults: [],
+    searchSources: {},
     es: null,
+    sseKeepaliveTimer: null,
     lastSeq: -1,
     sseRetry: 0,
     sseRetryTimer: null,
@@ -78,6 +85,17 @@
     el._t = setTimeout(() => { el.className = 'toast'; }, 3000);
   }
 
+  let _refreshInflight = null;
+  function refreshSession() {
+    if (!isWeb()) return Promise.resolve(true);
+    if (_refreshInflight) return _refreshInflight;
+    _refreshInflight = fetch('/api/v1/auth/refresh', { method: 'POST', credentials: 'same-origin' })
+      .then((r) => r.ok)
+      .catch(() => false)
+      .finally(() => { _refreshInflight = null; });
+    return _refreshInflight;
+  }
+
   async function api(path, { method = 'GET', body, formData, _retried = false } = {}) {
     const opts = { method, headers: {}, credentials: 'same-origin' };
     if (formData) {
@@ -88,8 +106,8 @@
     }
     const resp = await fetch(path, opts);
     if (resp.status === 401 && S.meta?.auth_required && !_retried && !path.startsWith('/api/v1/auth/')) {
-      const rResp = await fetch('/api/v1/auth/refresh', { method: 'POST', credentials: 'same-origin' });
-      if (rResp.ok) {
+      const okRefresh = await refreshSession();
+      if (okRefresh) {
         return api(path, { method, body, formData, _retried: true });
       }
       showAuthView();
@@ -241,17 +259,36 @@
     if ($('#qsTemplate')) fillSelect($('#qsTemplate'), tplNames);
   }
 
+  function getLlmConfigSig(cfg) {
+    if (!cfg) return '';
+    return `${cfg.effective_mode || ''}|${cfg.llm_base_url || ''}|${cfg.llm_model || ''}|${cfg.has_api_key ? '1' : '0'}`;
+  }
+
+  function recommendedWordsFor(docType, degree) {
+    const fixed = {
+      '设计方案报告': 1500,
+      '文献综述': 2000,
+      '开题报告': 2000,
+      '任务书': 1000,
+    };
+    if (fixed[docType]) return fixed[docType];
+    return S.meta?.degree_profiles?.[degree]?.words || 10000;
+  }
+
   async function loadConfig() {
     S.config = await api('/api/v1/config');
     const badge = $('#llmBadge');
     if (S.config.llm_ready) {
-      badge.className = S.llmVerified ? 'badge ok' : 'badge warn';
+      const curSig = getLlmConfigSig(S.config);
+      const isOk = !!(S.llmVerifiedSig && S.llmVerifiedSig === curSig);
+      badge.className = isOk ? 'badge ok' : 'badge warn';
       const modeLbl = S.config.effective_mode === 'byok'
         ? 'BYOK'
         : (isWeb() ? '平台模型' : '内置智能体');
-      const stateLbl = S.llmVerified ? '已连通' : '已填写/未测';
+      const stateLbl = isOk ? '已连通' : '已填写/未测';
       badge.textContent = `${modeLbl} · ${stateLbl} · ${S.config.llm_model}`;
     } else {
+      S.llmVerifiedSig = '';
       badge.className = 'badge warn';
       badge.textContent = isWeb() ? '请配置 BYOK API Key' : '外部协作模式（未配置 API Key）';
     }
@@ -289,6 +326,14 @@
 
   async function loadProject(pid) {
     try {
+      S.quality = null;
+      S.activities = [];
+      S.searchSources = {};
+      if ($('#exportResult')) $('#exportResult').textContent = '';
+      if ($('#deliveryChecklistBox')) {
+        $('#deliveryChecklistBox').innerHTML = '';
+        $('#deliveryChecklistBox').classList.add('hidden');
+      }
       const data = await api(`/api/v1/projects/${pid}`);
       S.project = data.project;
       S.sections = data.sections || [];
@@ -332,279 +377,6 @@
     renderExportTab();
   }
 
-  /* ================================================================ Onboarding Wizard & Guide Strip */
-  function renderOnboardingLiveStatus() {
-    const box = $('#onboardLiveStatus');
-    if (!box) return;
-    const web = isWeb();
-    const ready = !!S.config?.llm_ready;
-    const model = S.config?.llm_model || '';
-    const isByok = S.config?.effective_mode === 'byok';
-
-    if (web && ready) {
-      if (isByok) {
-        box.className = 'onboard-live-banner ok';
-        box.innerHTML = `✅ <strong>环境已就绪：</strong>你已启用 <strong>BYOK 自有密钥</strong>（${esc(model)}），运行智能体不消耗平台积分，随时可以直接开写。`;
-      } else {
-        const bal = S.user?.credit_balance ?? 0;
-        box.className = 'onboard-live-banner ok';
-        box.innerHTML = `✅ <strong>环境已就绪：</strong>当前为 Web 体验模式，默认模型 <code>${esc(model)}</code>，账户可用余额 <strong>${bal} 积分</strong>。也可随时在右上角切换 BYOK。`;
-      }
-    } else if (web && !ready) {
-      box.className = 'onboard-live-banner warn';
-      box.innerHTML = `⚠️ <strong>尚未配置可用模型：</strong>平台当前未启用默认模型，请点右上角「⚙ 模型与数据源」开启 BYOK 填写自有 Key，或直接使用零成本 <strong>Mode B 外部协作</strong>。`;
-    } else if (!web && ready) {
-      box.className = 'onboard-live-banner ok';
-      box.innerHTML = `✅ <strong>本地模式已就绪：</strong>已检测到可用模型 <code>${esc(model)}</code>，无需登录即可使用 Mode A 一键全自动流水线。`;
-    } else {
-      box.className = 'onboard-live-banner warn';
-      box.innerHTML = `💡 <strong>当前为免 API 模式：</strong>暂未检测到 API Key。你可以直接用 <strong>Mode B 外部协作</strong> 或零消耗示例项目熟悉流程，也可点右上角「⚙ 模型与数据源」填入 Key。`;
-    }
-  }
-
-  function renderOnboarding() {
-    const total = 4;
-    const step = Math.max(0, Math.min(total - 1, S.onboardStep));
-    S.onboardStep = step;
-
-    const counter = $('#onboardStepCounter');
-    if (counter) counter.textContent = `${step + 1} / ${total}`;
-
-    $$('#onboardStepper .onboard-step-btn').forEach((btn) => {
-      const idx = Number(btn.dataset.ostep);
-      btn.classList.toggle('active', idx === step);
-      btn.classList.toggle('done', idx < step);
-    });
-    $$('#modalOnboarding .onboard-pane').forEach((pane) => {
-      pane.classList.toggle('hidden', Number(pane.dataset.opane) !== step);
-    });
-
-    if (step === 0) renderOnboardingLiveStatus();
-    if (step === 3) {
-      const hidden = safeGetStorage(GUIDE_HIDE_KEY) === '1';
-      $('#onboardRestoreWrap')?.classList.toggle('hidden', !hidden);
-    }
-
-    const prevBtn = $('#btnOnboardPrev');
-    const nextBtn = $('#btnOnboardNext');
-    if (prevBtn) prevBtn.disabled = step === 0;
-    if (nextBtn) nextBtn.textContent = step === total - 1 ? '开始使用 ✓' : '下一步 →';
-  }
-
-  function openOnboarding(step = 0) {
-    S.onboardStep = step;
-    const chk = $('#onboardDontShow');
-    if (chk) chk.checked = safeGetStorage(ONBOARD_DONE_KEY) === '1' || step === 0;
-    renderOnboarding();
-    openModal('modalOnboarding');
-  }
-
-  function closeOnboarding(forcePersist = false) {
-    if (forcePersist || $('#onboardDontShow')?.checked) {
-      safeSetStorage(ONBOARD_DONE_KEY, '1');
-    } else {
-      safeRemoveStorage(ONBOARD_DONE_KEY);
-    }
-    closeModal('modalOnboarding');
-  }
-
-  function maybeAutoOpenOnboarding() {
-    if (safeGetStorage(ONBOARD_DONE_KEY) === '1') return;
-    if ($('#appLayout')?.classList.contains('hidden')) return;
-    const hasOpenModal = $$('.modal:not(.hidden)').length > 0;
-    if (hasOpenModal) return;
-    setTimeout(() => {
-      if ($('#appLayout')?.classList.contains('hidden')) return;
-      if ($$('.modal:not(.hidden)').length > 0) return;
-      openOnboarding(0);
-    }, 260);
-  }
-
-  function focusWorkspaceElement(selector) {
-    setTimeout(() => {
-      const el = $(selector);
-      if (!el) return;
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.focus?.({ preventScroll: true });
-    }, 80);
-  }
-
-  function renderGuideStrip() {
-    const strip = $('#guideStrip');
-    if (!strip) return;
-    if (!S.project || safeGetStorage(GUIDE_HIDE_KEY) === '1') {
-      strip.classList.add('hidden');
-      return;
-    }
-
-    const badge = $('#guideStepBadge');
-    const title = $('#guideTitle');
-    const desc = $('#guideDesc');
-    const btn = $('#btnGuideAction');
-
-    const isRunning = S.job && (S.job.status === 'running' || S.job.status === 'queued');
-    const secTotal = S.sections.length;
-    const writtenCount = S.sections.filter((s) => countChars(s.content) >= 80).length;
-    const selectedRefs = S.references.filter((r) => r.selected).length;
-    const hasReview = !!((S.project.meta || {}).review);
-    const badCites = (S.quality?.bad_citations || []).length;
-    const keyHint = !S.config?.llm_ready ? '（当前未配 API Key，可用默认骨架 / Mode B 或点右上角配置）' : '';
-
-    strip.classList.remove('hidden', 'is-running', 'is-done');
-
-    if (isRunning) {
-      strip.classList.add('is-running');
-      badge.textContent = '运行中';
-      title.textContent = '智能体正在后台协作执行任务';
-      desc.textContent = '可在下方实时控制台查看进度与动态 Prompt，支持随时取消。';
-      btn.textContent = '查看控制台';
-      S.guideAction = () => {
-        S.consoleOpen = true;
-        $('#consoleBody')?.classList.remove('hidden');
-        $('#consoleArrow') && ($('#consoleArrow').textContent = '▾');
-        focusWorkspaceElement('#consoleWrap');
-      };
-    } else if (secTotal === 0) {
-      badge.textContent = '步骤 1/5';
-      title.textContent = '先搭建论文大纲与研究规划';
-      desc.textContent = `在「1. 课题与规划」确认题目与模板后，点「生成默认大纲骨架」或运行规划智能体。${keyHint}`;
-      btn.textContent = '去规划大纲 →';
-      S.guideAction = () => {
-        switchTab('plan');
-        focusWorkspaceElement('#btnDefaultOutline');
-      };
-    } else if (selectedRefs < 5) {
-      badge.textContent = '步骤 2/5';
-      title.textContent = `当前已选真实文献 ${selectedRefs} 篇（建议 ≥10 篇）`;
-      desc.textContent = '在「2. 真实文献」检索 OpenAlex / Crossref，或直接用知网批量粘贴导入真实题录。';
-      btn.textContent = '去备齐文献 →';
-      S.guideAction = () => {
-        switchTab('literature');
-        focusWorkspaceElement('#btnSearchLit');
-      };
-    } else if (writtenCount < secTotal) {
-      badge.textContent = '步骤 3/5';
-      title.textContent = `章节已完成 ${writtenCount} / ${secTotal} 节`;
-      desc.textContent = `前往「3. 章节写作」一键并发写完空白章节，或用 Mode B 分片包零成本回填。${keyHint}`;
-      btn.textContent = '去写空白章节 →';
-      S.guideAction = () => {
-        switchTab('write');
-        focusWorkspaceElement('#btnWriteEmpty');
-      };
-    } else if (!hasReview || badCites > 0) {
-      badge.textContent = '步骤 4/5';
-      title.textContent = badCites > 0
-        ? `发现 ${badCites} 处越界引用角标，建议立即清理`
-        : '正文初稿已齐，建议做一次审稿与引用体检';
-      desc.textContent = '在「4. 审稿与质检」运行体检，并点一次「按术语表自动统一」与「重排引用顺序」。';
-      btn.textContent = '去审稿质检 →';
-      S.guideAction = () => {
-        switchTab('review');
-        focusWorkspaceElement('#btnRefreshQuality');
-      };
-    } else {
-      strip.classList.add('is-done');
-      badge.textContent = '步骤 5/5';
-      title.textContent = '全流程已就绪，可统合润色并导出规范 Word';
-      desc.textContent = '在「5. 统合与导出」选择学校专属模板（如贵州师大）下载带三线表与参考文献的 .docx。';
-      btn.textContent = '去导出 Word →';
-      S.guideAction = () => {
-        switchTab('export');
-        focusWorkspaceElement('#btnExportDocx');
-      };
-    }
-  }
-
-  async function createDemoProject(triggerBtn) {
-    if (S.demoCreating) return;
-    S.demoCreating = true;
-    const origText = triggerBtn ? triggerBtn.textContent : '';
-    if (triggerBtn) {
-      triggerBtn.disabled = true;
-      triggerBtn.textContent = '正在创建示例项目…';
-    }
-    try {
-      const docTypes = Object.keys(S.meta?.doc_types || {});
-      const docType = docTypes.includes('毕业初稿') ? '毕业初稿' : (docTypes[0] || '毕业初稿');
-      const tplNames = (S.meta?.templates || []).map((t) => t.name);
-      const schoolTpl = tplNames.includes('通用') ? '通用' : (tplNames[0] || '通用');
-      const degKeys = Object.keys(S.meta?.degree_profiles || {});
-      const degree = degKeys.includes('本科') ? '本科' : (degKeys[0] || '本科');
-
-      const proj = await api('/api/v1/projects', {
-        method: 'POST',
-        body: {
-          title: '基于多智能体协作的学术文献综述质量提升研究（体验示例）',
-          doc_type: docType,
-          degree,
-          words: 8000,
-          school_template: schoolTpl,
-          material: '【零消耗体验示例说明】\n研究背景：探索多智能体协作在文献检索、分片写作与一致性校验中的提质效果。\n核心思路：1. 对比单模型长文生成与多智能体流水线的引用幻觉率；2. 基于真实题录库开展引用核验；3. 给出学术写作工作台的人机协同实践建议。\n提示：本项目未调用任何大模型，不消耗 Token 或积分，可放心点击各 Tab 熟悉操作。',
-        },
-      });
-
-      await api(`/api/v1/projects/${proj.id}/outline/default`, { method: 'POST' });
-
-      await api(`/api/v1/projects/${proj.id}/references`, {
-        method: 'POST',
-        body: {
-          items: [
-            {
-              title: 'Attention Is All You Need',
-              authors: 'Vaswani A, Shazeer N, Parmar N, et al.',
-              source: 'Advances in Neural Information Processing Systems',
-              year: '2017',
-              volume: '30',
-              pages: '5998-6008',
-              lang: 'en',
-              kind: '会议论文',
-              selected: true,
-              origin: 'demo',
-            },
-            {
-              title: 'Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks',
-              authors: 'Lewis P, Perez E, Piktus A, et al.',
-              source: 'Advances in Neural Information Processing Systems',
-              year: '2020',
-              volume: '33',
-              pages: '9459-9474',
-              lang: 'en',
-              kind: '会议论文',
-              selected: true,
-              origin: 'demo',
-            },
-            {
-              title: '信息与文献 参考文献著录规则: GB/T 7714—2015',
-              authors: '全国信息与文献标准化技术委员会',
-              source: '中国标准出版社',
-              year: '2015',
-              lang: 'zh',
-              kind: '标准',
-              selected: true,
-              origin: 'demo',
-            },
-          ],
-        },
-      });
-
-      safeRemoveStorage(GUIDE_HIDE_KEY);
-      if (!$('#modalOnboarding')?.classList.contains('hidden')) {
-        closeOnboarding(true);
-      }
-      await loadProjects();
-      await loadProject(proj.id);
-      switchTab('plan');
-      toast('已创建零消耗示例项目，含默认大纲与 3 条经典文献');
-    } catch (e) {
-      toast(`创建示例项目失败：${e.message}`, true);
-    } finally {
-      S.demoCreating = false;
-      if (triggerBtn) {
-        triggerBtn.disabled = false;
-        triggerBtn.textContent = origText;
-      }
-    }
-  }
 
   /* ================================================================ Sidebar */
   function renderProjectList() {
@@ -687,6 +459,7 @@
   }
 
   function closeStream() {
+    if (S.sseKeepaliveTimer) { clearInterval(S.sseKeepaliveTimer); S.sseKeepaliveTimer = null; }
     clearTimeout(S.sseRetryTimer);
     S.sseRetryTimer = null;
     if (S.es) { S.es.close(); S.es = null; }
@@ -739,6 +512,9 @@
     if (jobId) qs.set('job_id', jobId);
     const es = new EventSource(`/api/v1/projects/${pid}/run/events?${qs.toString()}`);
     S.es = es;
+    if (isWeb() && !S.sseKeepaliveTimer) {
+      S.sseKeepaliveTimer = setInterval(() => { refreshSession(); }, 20 * 60 * 1000);
+    }
 
     const parse = (e) => {
       try {
@@ -784,9 +560,10 @@
     es.addEventListener('job_done', async (e) => {
       const d = parse(e);
       S.sseFinished = true;
-      $('#consoleDot').className = 'dot done';
-      $('#consoleStatus').textContent = '任务全部完成';
-      appendConsole('DONE', 'done', '流水线执行完成');
+      const isPartial = !!d.partial;
+      $('#consoleDot').className = isPartial ? 'dot running' : 'dot done';
+      $('#consoleStatus').textContent = isPartial ? '部分完成（存在失败分片或截断）' : '任务全部完成';
+      appendConsole(isPartial ? 'PARTIAL' : 'DONE', isPartial ? 'error' : 'done', d.message || (isPartial ? '流水线部分完成，请检查上方失败或截断条目' : '流水线执行完成'));
       closeStream();
       if (S.project && S.project.id === pid) await loadProject(pid);
       if (isWeb()) await refreshMe().catch(() => {});
@@ -795,13 +572,13 @@
         const creditPart = (isWeb() && d.credits_used !== undefined && d.credits_used !== null && d.credits_used > 0)
           ? ` · 本次消耗 ${d.credits_used} 积分（剩余 ${d.balance_after ?? S.user?.credit_balance ?? 0} 积分）`
           : '';
-        $('#runReceiptText').textContent = `✅ 流水线执行完成${creditPart}`;
+        $('#runReceiptText').textContent = `${isPartial ? '⚠️ 任务部分完成（有章节失败或被截断，已保留原稿）' : '✅ 流水线执行完成'}${creditPart}`;
         receipt.classList.remove('hidden');
       }
-      if ($('#optAutoExport')?.checked && S.project && S.project.id === pid) {
+      if (!isPartial && $('#optAutoExport')?.checked && S.project && S.project.id === pid) {
         await doExport('docx');
       } else {
-        toast('多智能体任务完成');
+        toast(isPartial ? '任务部分完成，请查看日志或恢复截断残稿' : '多智能体任务完成', isPartial);
       }
     });
     es.addEventListener('job_cancelled', async () => {
@@ -840,7 +617,12 @@
       S.sseRetryTimer = setTimeout(async () => {
         if (S.sseFinished || !S.project || S.project.id !== pid) return;
         if (isWeb()) {
-          await fetch('/api/v1/auth/refresh', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+          const refreshed = await refreshSession();
+          if (!refreshed) {
+            showAuthView();
+            toast('登录已过期，请重新登录后查看任务进度', true);
+            return;
+          }
         }
         try {
           const st = await api(`/api/v1/projects/${pid}`);
@@ -867,10 +649,6 @@
       S.uploads = data.uploads || [];
       S.manifest = data.manifest;
       S.job = data.job;
-      S.searchResults = [];
-      S.secDirty = false;
-      if ($('#sQuery')) $('#sQuery').value = S.project.title || '';
-      if ($('#searchResults')) $('#searchResults').innerHTML = '';
       S.outlineDraft = S.sections.map((s) => ({
         id: s.id, level: s.level, heading: s.heading, target_words: s.target_words, intent: s.intent || '',
       }));
@@ -912,6 +690,27 @@
     return out;
   }
 
+  function syncOutlineBanners() {
+    if (!S.project) return;
+    const meta = S.project.meta || {};
+    const backups = Array.isArray(meta.outline_backups) ? meta.outline_backups : [];
+    const hasBackup = backups.length > 0 || !!((meta.outline_backup || {}).sections || []).length;
+    const rb = $('#btnRestoreOutline');
+    if (rb) {
+      rb.classList.toggle('hidden', !hasBackup);
+      const count = backups.length || (hasBackup ? 1 : 0);
+      rb.textContent = count > 1 ? `↩ 撤销上次大纲替换（剩 ${count} 版）` : '↩ 撤销上次大纲替换';
+    }
+    const orphans = Array.isArray(meta.orphaned_sections) ? meta.orphaned_sections : [];
+    const oBanner = $('#orphanedBanner');
+    if (oBanner) {
+      oBanner.classList.toggle('hidden', !orphans.length);
+      if (orphans.length) {
+        $('#orphanedText').textContent = `重新规划或删节后有 ${orphans.length} 个含正文的旧章节未被匹配（${orphans.map((x) => x.heading).join('、')}），已安全保留，不会丢失。`;
+      }
+    }
+  }
+
   function renderPlanTab() {
     if (!S.project) return;
     $('#pTitle').value = S.project.title || '';
@@ -947,17 +746,7 @@
         ${glossary ? `<div class="plan-sec"><strong>动态术语表：</strong><div class="plan-tags">${glossary}</div></div>` : ''}
       `;
     }
-    const meta = S.project.meta || {};
-    const hasBackup = !!((meta.outline_backup || {}).sections || []).length;
-    $('#btnRestoreOutline')?.classList.toggle('hidden', !hasBackup);
-    const orphans = meta.orphaned_sections || [];
-    const oBanner = $('#orphanedBanner');
-    if (oBanner) {
-      oBanner.classList.toggle('hidden', !orphans.length);
-      if (orphans.length) {
-        $('#orphanedText').textContent = `重新规划后有 ${orphans.length} 个含正文的旧章节未被匹配（${orphans.map((x) => x.heading).join('、')}），已安全保留，不会丢失。`;
-      }
-    }
+    syncOutlineBanners();
     renderOutlineEditor();
   }
 
@@ -1000,184 +789,18 @@
           const to = idx + dir;
           if (to < 0 || to >= S.outlineDraft.length) return;
           [S.outlineDraft[idx], S.outlineDraft[to]] = [S.outlineDraft[to], S.outlineDraft[idx]];
-          const meta = S.project.meta || {};
-    const hasBackup = !!((meta.outline_backup || {}).sections || []).length;
-    $('#btnRestoreOutline')?.classList.toggle('hidden', !hasBackup);
-    const orphans = meta.orphaned_sections || [];
-    const oBanner = $('#orphanedBanner');
-    if (oBanner) {
-      oBanner.classList.toggle('hidden', !orphans.length);
-      if (orphans.length) {
-        $('#orphanedText').textContent = `重新规划后有 ${orphans.length} 个含正文的旧章节未被匹配（${orphans.map((x) => x.heading).join('、')}），已安全保留，不会丢失。`;
-      }
-    }
-    renderOutlineEditor();
+          syncOutlineBanners();
+          renderOutlineEditor();
         });
       });
       $('[data-odel]', el).addEventListener('click', () => {
         S.outlineDraft.splice(idx, 1);
-        const meta = S.project.meta || {};
-    const hasBackup = !!((meta.outline_backup || {}).sections || []).length;
-    $('#btnRestoreOutline')?.classList.toggle('hidden', !hasBackup);
-    const orphans = meta.orphaned_sections || [];
-    const oBanner = $('#orphanedBanner');
-    if (oBanner) {
-      oBanner.classList.toggle('hidden', !orphans.length);
-      if (orphans.length) {
-        $('#orphanedText').textContent = `重新规划后有 ${orphans.length} 个含正文的旧章节未被匹配（${orphans.map((x) => x.heading).join('、')}），已安全保留，不会丢失。`;
-      }
-    }
-    renderOutlineEditor();
+        syncOutlineBanners();
+        renderOutlineEditor();
       });
     });
   }
 
-  /* ================================================================ Tab 2: Literature */
-  function renderLiteratureTab() {
-    if (!S.project) return;
-    if (!$('#sQuery').value.trim()) $('#sQuery').value = S.project.title || '';
-
-    const selectedRefs = S.references.filter((r) => r.selected);
-    $('#refCountBadge').textContent = `${selectedRefs.length} / ${S.references.length} 篇已选`;
-
-    const fYear = Number($('#refFilterYear')?.value || 0);
-    const fLang = $('#refFilterLang')?.value || '';
-    const fKind = $('#refFilterKind')?.value || '';
-    const fHideUnv = !!$('#refFilterHideUnverified')?.checked;
-    const isUnverified = (r) => !String(r.authors || '').trim() && (!String(r.year || '').trim() || (!String(r.source || '').trim() && !String(r.url || '').trim()));
-
-    const numbered = [];
-    let seq = 0;
-    S.references.forEach((r) => {
-      numbered.push({ ref: r, num: r.selected ? `[${++seq}]` : '-', unv: isUnverified(r) });
-    });
-    const visible = numbered.filter(({ ref: r, unv }) => {
-      if (fYear && Number(String(r.year || '').slice(0, 4)) < fYear) return false;
-      if (fLang && r.lang !== fLang) return false;
-      if (fKind && r.kind !== fKind) return false;
-      if (fHideUnv && unv) return false;
-      return true;
-    });
-
-    const tbody = $('#refTableBody');
-    if (!visible.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty-hint">${S.references.length ? '当前筛选条件下无匹配文献' : '暂无文献，请通过检索或粘贴批量导入'}</td></tr>`;
-      return;
-    }
-    tbody.innerHTML = visible.map(({ ref: r, num, unv }) => {
-      const doiUrl = safeUrl(r.doi ? `https://doi.org/${r.doi}` : r.url);
-      const doiHtml = r.doi
-        ? (doiUrl ? ` · <a href="${esc(doiUrl)}" target="_blank" rel="noopener">DOI: ${esc(r.doi)}</a>` : ` · DOI: ${esc(r.doi)}`)
-        : '';
-      const vipParts = [];
-      if (r.volume || r.issue) vipParts.push(`${r.volume || ''}${r.issue ? `(${r.issue})` : ''}`);
-      if (r.pages) vipParts.push(`:${r.pages}`);
-      const vipStr = vipParts.length ? ` · ${vipParts.join('')}` : '';
-      const absBadge = (r.abstract && String(r.abstract).trim())
-        ? '<span class="pill pill-ok" style="margin-left:6px;font-size:10.5px;padding:1px 6px">含摘要</span>'
-        : '';
-      const unvBadge = unv
-        ? '<span class="pill pill-warn" style="margin-left:6px;font-size:10.5px;padding:1px 6px">待核验</span>'
-        : '';
-      return `<tr>
-        <td><input type="checkbox" data-rtog="${esc(r.id)}" ${r.selected ? 'checked' : ''} /></td>
-        <td><strong>${num}</strong></td>
-        <td>
-          <div style="font-weight:600">${esc(r.title)}${absBadge}${unvBadge}</div>
-          <div class="muted" style="font-size:12px">${esc(r.authors || '未知作者')} · ${esc(r.source || '')}${esc(vipStr)} ${esc(r.kind || '')}${doiHtml}</div>
-        </td>
-        <td>${esc(r.year || '-')}</td>
-        <td><span class="pill pill-muted">${esc(r.origin || 'local')}</span></td>
-        <td style="white-space:nowrap">
-          <button class="btn btn-xs btn-ghost" data-rmove="${esc(r.id)}" data-dir="-1" title="上移">↑</button>
-          <button class="btn btn-xs btn-ghost" data-rmove="${esc(r.id)}" data-dir="1" title="下移">↓</button>
-          <button class="btn btn-xs btn-ghost" data-redit="${esc(r.id)}">编辑</button>
-          <button class="btn btn-xs btn-ghost" data-rdel="${esc(r.id)}">删除</button>
-        </td>
-      </tr>`;
-    }).join('');
-    $$('[data-rtog]', tbody).forEach((chk) => {
-      chk.addEventListener('change', async () => {
-        try {
-          await api(`/api/v1/references/${chk.dataset.rtog}`, { method: 'PATCH', body: { selected: chk.checked } });
-          await refreshSilent(S.project.id);
-        } catch (e) { toast(e.message, true); }
-      });
-    });
-    $$('[data-rmove]', tbody).forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const idx = S.references.findIndex((x) => x.id === btn.dataset.rmove);
-        const dir = Number(btn.dataset.dir);
-        const to = idx + dir;
-        if (idx < 0 || to < 0 || to >= S.references.length) return;
-        const ids = S.references.map((x) => x.id);
-        [ids[idx], ids[to]] = [ids[to], ids[idx]];
-        try {
-          await api(`/api/v1/projects/${S.project.id}/references/order`, { method: 'PUT', body: { ids } });
-          await refreshSilent(S.project.id);
-        } catch (e) { toast(e.message, true); }
-      });
-    });
-    $$('[data-redit]', tbody).forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const r = S.references.find((x) => x.id === btn.dataset.redit);
-        if (!r) return;
-        S.editingRefId = r.id;
-        $('#erTitle').value = r.title || '';
-        $('#erAuthors').value = r.authors || '';
-        $('#erSource').value = r.source || '';
-        $('#erYear').value = r.year || '';
-        $('#erKind').value = r.kind || '学术期刊';
-        $('#erVolume').value = r.volume || '';
-        $('#erIssue').value = r.issue || '';
-        $('#erPages').value = r.pages || '';
-        $('#erDoi').value = r.doi || '';
-        $('#erUrl').value = r.url || '';
-        $('#erAbstract').value = r.abstract || '';
-        openModal('modalEditRef');
-      });
-    });
-    $$('[data-rdel]', tbody).forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          await api(`/api/v1/references/${btn.dataset.rdel}`, { method: 'DELETE' });
-          await refreshSilent(S.project.id);
-          toast('已删除文献');
-        } catch (e) { toast(e.message, true); }
-      });
-    });
-  }
-
-  function renderSearchResults() {
-    const box = $('#searchResults');
-    if (!S.searchResults.length) {
-      box.innerHTML = '<div class="empty-hint">未检索到匹配结果</div>';
-      return;
-    }
-    box.innerHTML = S.searchResults.map((it, idx) => {
-      const link = safeUrl(it.doi ? `https://doi.org/${it.doi}` : it.url);
-      const titleHtml = link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(it.title)}</a>` : esc(it.title);
-      return `<div class="s-item">
-        <div style="min-width:0;flex:1">
-          <div class="s-item-title">${titleHtml}</div>
-          <div class="s-item-meta">${esc(it.authors || '')} · ${esc(it.source || '')} (${esc(it.year || '-')}) · 引用 ${it.cites === null || it.cites === undefined ? '未知' : it.cites} · ${esc(it.origin || '')}</div>
-          ${it.abstract ? `<div class="s-item-abs">${esc(it.abstract.slice(0, 220))}${it.abstract.length > 220 ? '…' : ''}</div>` : ''}
-        </div>
-        <button class="btn btn-sm btn-primary" data-sadd="${idx}" style="align-self:flex-start;white-space:nowrap">+ 入库</button>
-      </div>`;
-    }).join('');
-    $$('[data-sadd]', box).forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const it = S.searchResults[Number(btn.dataset.sadd)];
-        try {
-          const res = await api(`/api/v1/projects/${S.project.id}/references`, { method: 'POST', body: { items: [{ ...it, selected: true }] } });
-          btn.disabled = true;
-          btn.textContent = res.added ? '已入库' : '已存在';
-          await refreshSilent(S.project.id);
-        } catch (e) { toast(e.message, true); }
-      });
-    });
-  }
 
   /* ================================================================ Tab 3: Write */
   function renderWriteTab() {
@@ -1224,15 +847,38 @@
       const draft = U.loadDraft ? U.loadDraft(cur.id) : null;
       const hint = $('#seDraftHint');
       if (draft && draft.content !== serverContent) {
-        $('#seContent').value = draft.content;
-        S.secDirty = true;
-        if (hint) {
-          hint.innerHTML = `已自动恢复本地未保存草稿 · <button id="btnDiscardDraft" type="button" class="link-btn">丢弃草稿</button>`;
-          $('#btnDiscardDraft')?.addEventListener('click', () => {
-            U.clearDraft?.(cur.id);
-            S.secDirty = false;
-            renderWriteTab();
-          });
+        const hasBaseConflict = typeof draft.baseContent === 'string' && draft.baseContent !== serverContent;
+        if (hasBaseConflict) {
+          // Do not let an older local draft silently overwrite a newer server version
+          $('#seContent').value = serverContent;
+          S.secDirty = false;
+          if (hint) {
+            hint.innerHTML = `检测到本地有与服务端版本冲突的旧草稿 · <button id="btnUseConflictDraft" type="button" class="link-btn">改用旧草稿</button> · <button id="btnDiscardDraft" type="button" class="link-btn">丢弃旧草稿</button>`;
+            $('#btnUseConflictDraft')?.addEventListener('click', () => {
+              $('#seContent').value = draft.content;
+              S.secDirty = true;
+              $('#seCharCount').textContent = `${countChars(draft.content)} 字`;
+              $('#seUnsavedBadge')?.classList.remove('hidden');
+              refreshEditorPreview();
+              toast('已载入旧草稿（确认后请手动保存）');
+            });
+            $('#btnDiscardDraft')?.addEventListener('click', () => {
+              U.clearDraft?.(cur.id);
+              S.secDirty = false;
+              renderWriteTab();
+            });
+          }
+        } else {
+          $('#seContent').value = draft.content;
+          S.secDirty = true;
+          if (hint) {
+            hint.innerHTML = `已自动恢复本地未保存草稿 · <button id="btnDiscardDraft" type="button" class="link-btn">丢弃草稿</button>`;
+            $('#btnDiscardDraft')?.addEventListener('click', () => {
+              U.clearDraft?.(cur.id);
+              S.secDirty = false;
+              renderWriteTab();
+            });
+          }
         }
       } else {
         $('#seContent').value = serverContent;
@@ -1246,7 +892,11 @@
 
     // Draft recovery banner for truncated or rejected out-of-scope AI drafts
     const meta = S.project.meta || {};
-    const trunc = Array.isArray(meta.truncated_drafts) ? meta.truncated_drafts : [];
+    const trunc = Array.isArray(meta.truncated_drafts)
+      ? meta.truncated_drafts
+      : (meta.truncated_drafts && typeof meta.truncated_drafts === 'object'
+        ? Object.entries(meta.truncated_drafts).map(([k, v]) => ({ id: k, task_id: k, ...(v || {}) }))
+        : []);
     const pend = Array.isArray(meta.pending_drafts) ? meta.pending_drafts : [];
     const drBanner = $('#draftRecoveryBanner');
     if (drBanner) {
@@ -1390,458 +1040,30 @@
     }
   }
 
-  /* ================================================================ Modals: Settings, Credits, PAT & Admin */
-  async function openSettingsModal() {
-    const web = isWeb();
-    $('#webByokBanner').classList.toggle('hidden', !web);
-    $('#localOnlyTimeout').classList.toggle('hidden', web);
-    $('#localOnlyConcurrency').classList.toggle('hidden', web);
-    $('#localSourcesCard').classList.toggle('hidden', web);
-    $('#changePwdBox')?.classList.toggle('hidden', !web);
-    if ($('#llmTestResult')) $('#llmTestResult').textContent = '';
-    $('#settingsModalTitle').textContent = web ? '个人模型与 BYOK 设置' : '模型与数据源设置';
 
-    if (web) {
-      const c = await api('/api/v1/me/llm-config');
-      S.llmConfig = c;
-      $('#cfgUseByok').checked = !!c.use_byok;
-      $('#webPlatformHint').textContent = c.platform_llm_ready
-        ? `未开启 BYOK 时将使用平台默认模型（${c.platform_model}）并按实际 Token 扣减积分。`
-        : '平台当前未配置默认模型，请开启 BYOK 并填写您自己的 HTTPS API 接口与密钥。';
-      $('#cfgBaseUrl').value = c.base_url || '';
-      $('#cfgApiKey').value = '';
-      $('#cfgApiKey').placeholder = c.has_api_key ? '已加密保存（留空保留）' : 'sk-...';
-      $('#cfgClearKey').checked = false;
-      $('#cfgModel').value = c.llm_model || 'deepseek-chat';
-      const sm = c.stage_models || {};
-      $('#cfgMPlan').value = sm.plan || '';
-      $('#cfgMLit').value = sm.literature || '';
-      $('#cfgMWrite').value = sm.write || '';
-      $('#cfgMReview').value = sm.review || '';
-      $('#cfgMEdit').value = sm.edit || '';
-      openModal('modalSettings');
-      return;
-    }
 
-    await loadConfig();
-    const c = S.config;
-    $('#cfgBaseUrl').value = c.llm_base_url || '';
-    $('#cfgApiKey').value = '';
-    $('#cfgApiKey').placeholder = c.has_api_key ? '已保存密钥（留空保留）' : 'sk-...';
-    $('#cfgClearKey').checked = false;
-    $('#cfgModel').value = c.llm_model || 'deepseek-chat';
-    $('#cfgTimeout').value = c.llm_timeout || 120;
-    $('#cfgConcurrency').value = c.llm_max_concurrency || 3;
-    const sm = c.stage_models || {};
-    $('#cfgMPlan').value = sm.plan || '';
-    $('#cfgMLit').value = sm.literature || '';
-    $('#cfgMWrite').value = sm.write || '';
-    $('#cfgMReview').value = sm.review || '';
-    $('#cfgMEdit').value = sm.edit || '';
-    $('#cfgOaMail').value = c.openalex_mailto || '';
-    $('#cfgCrMail').value = c.crossref_mailto || '';
-    $('#cfgS2Key').value = '';
-    $('#cfgS2Key').placeholder = c.has_semantic_key ? '已保存密钥（留空保留）' : '';
-    if ($('#cfgClearS2Key')) $('#cfgClearS2Key').checked = false;
-    const srcs = c.sources_enabled || {};
-    $('#cfgSrcOa').checked = srcs.openalex !== false;
-    $('#cfgSrcCr').checked = srcs.crossref !== false;
-    $('#cfgSrcS2').checked = !!srcs.semantic;
-    openModal('modalSettings');
-  }
-
-  async function saveSettings() {
-    try {
-      const stageModels = {
-        plan: $('#cfgMPlan').value.trim(),
-        literature: $('#cfgMLit').value.trim(),
-        write: $('#cfgMWrite').value.trim(),
-        review: $('#cfgMReview').value.trim(),
-        edit: $('#cfgMEdit').value.trim(),
-      };
-      if (isWeb()) {
-        const body = {
-          use_byok: $('#cfgUseByok').checked,
-          base_url: $('#cfgBaseUrl').value.trim(),
-          api_key: $('#cfgApiKey').value.trim(),
-          clear_api_key: $('#cfgClearKey').checked,
-          llm_model: $('#cfgModel').value.trim() || 'deepseek-chat',
-          stage_models: stageModels,
-        };
-        await api('/api/v1/me/llm-config', { method: 'PUT', body });
-        await Promise.all([loadConfig(), refreshMe()]);
-        closeModal('modalSettings');
-        toast('个人模型设置已加密保存');
-        return;
-      }
-
-      const patch = {
-        llm_base_url: $('#cfgBaseUrl').value.trim(),
-        llm_model: $('#cfgModel').value.trim() || 'deepseek-chat',
-        llm_timeout: Number($('#cfgTimeout').value) || 120,
-        llm_max_concurrency: Number($('#cfgConcurrency').value) || 3,
-        stage_models: stageModels,
-        openalex_mailto: $('#cfgOaMail').value.trim(),
-        crossref_mailto: $('#cfgCrMail').value.trim(),
-        sources_enabled: {
-          openalex: $('#cfgSrcOa').checked,
-          crossref: $('#cfgSrcCr').checked,
-          semantic: $('#cfgSrcS2').checked,
-        },
-      };
-      if ($('#cfgApiKey').value.trim()) patch.llm_api_key = $('#cfgApiKey').value.trim();
-      if ($('#cfgClearKey').checked) patch.clear_api_key = true;
-      if ($('#cfgS2Key').value.trim()) patch.semantic_api_key = $('#cfgS2Key').value.trim();
-      if ($('#cfgClearS2Key')?.checked) patch.clear_semantic_key = true;
-      await api('/api/v1/config', { method: 'POST', body: patch });
-      await loadConfig();
-      closeModal('modalSettings');
-      toast('配置已保存');
-    } catch (e) { toast(e.message, true); }
-  }
-
-  async function openCreditsModal() {
-    try {
-      await refreshMe();
-      const rows = await api('/api/v1/me/credits/ledger?limit=100');
-      $('#creditSummaryBox').innerHTML = `当前余额：<strong>${S.user?.credit_balance ?? 0} 积分</strong> · 账户：${esc(S.user?.email || '')}`;
-      if (!rows.length) {
-        $('#creditLedgerWrap').innerHTML = '<div class="empty-hint">暂无额度变动记录</div>';
-      } else {
-        $('#creditLedgerWrap').innerHTML = `<table class="data-table">
-          <thead><tr><th>时间</th><th>说明</th><th>模型</th><th>变动</th><th>结余</th></tr></thead>
-          <tbody>${rows.map((r) => `<tr>
-            <td>${esc(new Date(r.created_at * 1000).toLocaleString())}</td>
-            <td>${esc(r.reason || '')}</td>
-            <td>${esc(r.model || '-')}</td>
-            <td style="color:${r.delta >= 0 ? '#16a34a' : '#dc2626'}"><strong>${r.delta >= 0 ? '+' : ''}${r.delta}</strong></td>
-            <td>${r.balance_after}</td>
-          </tr>`).join('')}</tbody>
-        </table>`;
-      }
-      openModal('modalCredits');
-    } catch (e) { toast(e.message, true); }
-  }
-
-  async function openTokensModal() {
-    $('#patRevealBox').classList.add('hidden');
-    await refreshTokensList();
-    openModal('modalTokens');
-  }
-
-  async function refreshTokensList() {
-    const list = await api('/api/v1/me/tokens');
-    if (!list.length) {
-      $('#patListWrap').innerHTML = '<div class="empty-hint">暂未创建外部 Agent 令牌</div>';
-      return;
-    }
-    $('#patListWrap').innerHTML = `<table class="data-table">
-      <thead><tr><th>备注</th><th>前缀</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody>${list.map((t) => `<tr>
-        <td>${esc(t.name)}</td>
-        <td><code>${esc(t.token_prefix)}</code></td>
-        <td>${t.revoked_at ? '<span class="pill pill-muted">已吊销</span>' : '<span class="pill">有效</span>'}</td>
-        <td>${t.revoked_at ? '' : `<button class="btn btn-xs btn-ghost" data-pat-del="${esc(t.id)}">吊销</button>`}</td>
-      </tr>`).join('')}</tbody>
-    </table>`;
-    $$('[data-pat-del]', $('#patListWrap')).forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          await api(`/api/v1/me/tokens/${btn.dataset.patDel}`, { method: 'DELETE' });
-          await refreshTokensList();
-          toast('令牌已吊销');
-        } catch (e) { toast(e.message, true); }
-      });
-    });
-  }
-
-  async function loadAdminRedeemCodes() {
-    const wrap = $('#admRedeemListWrap');
-    if (!wrap) return;
-    try {
-      const list = await api('/api/v1/admin/redeem-codes?limit=50');
-      if (!list.length) {
-        wrap.innerHTML = '<div class="empty-hint">暂无兑换码</div>';
-        return;
-      }
-      wrap.innerHTML = `<table class="data-table">
-        <thead><tr><th>兑换码</th><th>额度</th><th>状态</th><th>备注</th></tr></thead>
-        <tbody>${list.map((c) => `<tr>
-          <td><code>${esc(c.code)}</code></td>
-          <td>${c.credits}</td>
-          <td>${c.used_by ? '<span class="pill pill-muted">已使用</span>' : '<span class="pill pill-ok">可用</span>'}</td>
-          <td>${esc(c.note || '-')}</td>
-        </tr>`).join('')}</tbody>
-      </table>`;
-    } catch {}
-  }
-
-  async function openAdminModal() {
-    try {
-      await Promise.all([loadAdminOverview(), loadAdminUsers(''), loadAdminRedeemCodes()]);
-      openModal('modalAdmin');
-    } catch (e) { toast(e.message, true); }
-  }
-
-  async function loadAdminOverview() {
-    const st = await api('/api/v1/admin/stats');
-    $('#adminStatsGrid').innerHTML = `
-      <div class="stat-tile"><div class="lbl">注册用户数</div><div class="val">${st.total_users || 0}</div></div>
-      <div class="stat-tile"><div class="lbl">24h 活跃</div><div class="val">${st.daily_active_users || 0}</div></div>
-      <div class="stat-tile"><div class="lbl">项目总数</div><div class="val">${st.total_projects || 0}</div></div>
-      <div class="stat-tile"><div class="lbl">运行中任务</div><div class="val">${st.active_jobs || 0}</div></div>
-      <div class="stat-tile"><div class="lbl">平台总 Tokens</div><div class="val">${st.platform_total_tokens || 0}</div></div>
-    `;
-    const cfg = st.settings || {};
-    $('#admInitCredits').value = cfg.initial_user_credits ?? 50000;
-    $('#admMinCredits').value = cfg.min_start_credits ?? 500;
-    $('#admAllowSignup').checked = cfg.allow_signup !== false;
-    $('#admRequireEmail').checked = cfg.require_email_verification !== false;
-    $('#admSmtpBadge').textContent = cfg.smtp_ready ? 'SMTP 已就绪' : 'SMTP 未配置';
-  }
-
-  async function loadAdminUsers(q = '') {
-    const users = await api(`/api/v1/admin/users?q=${encodeURIComponent(q)}`);
-    if (!users.length) {
-      $('#adminUsersWrap').innerHTML = '<div class="empty-hint">未找到匹配用户</div>';
-      return;
-    }
-    $('#adminUsersWrap').innerHTML = `<table class="data-table">
-      <thead><tr><th>邮箱</th><th>昵称</th><th>角色</th><th>状态</th><th>项目数</th><th>积分余额</th><th>操作</th></tr></thead>
-      <tbody>${users.map((u) => `<tr>
-        <td>${esc(u.email)}</td>
-        <td>${esc(u.username)}</td>
-        <td><span class="pill ${u.role === 'admin' ? '' : 'pill-muted'}">${esc(u.role)}</span></td>
-        <td><span class="pill ${u.is_active ? 'pill-ok' : 'pill-err'}">${u.is_active ? '正常' : '已禁用'}</span></td>
-        <td>${u.project_count || 0}</td>
-        <td><strong>${u.credit_balance}</strong></td>
-        <td style="white-space:nowrap">
-          <button class="btn btn-xs btn-ghost" data-adm-grant="${esc(u.id)}" data-delta="10000">+1万</button>
-          <button class="btn btn-xs btn-ghost" data-adm-grant="${esc(u.id)}" data-delta="50000">+5万</button>
-          <button class="btn btn-xs btn-ghost" data-adm-custom="${esc(u.id)}">自定义</button>
-          ${u.id === S.user?.id ? '' : `<button class="btn btn-xs btn-ghost" data-adm-status="${esc(u.id)}" data-next="${u.is_active ? '0' : '1'}">${u.is_active ? '禁用' : '解禁'}</button>`}
-        </td>
-      </tr>`).join('')}</tbody>
-    </table>`;
-    $$('[data-adm-status]', $('#adminUsersWrap')).forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const nextActive = btn.dataset.next === '1';
-        if (!nextActive && !confirm('确定禁用该用户？禁用后将立即踢下线并吊销其 API 令牌。')) return;
-        try {
-          await api(`/api/v1/admin/users/${btn.dataset.admStatus}/status`, {
-            method: 'PATCH', body: { is_active: nextActive },
-          });
-          await loadAdminUsers($('#admUserQuery').value.trim());
-          toast(nextActive ? '已解禁用户' : '已禁用用户');
-        } catch (e) { toast(e.message, true); }
-      });
-    });
-    $$('[data-adm-grant]', $('#adminUsersWrap')).forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          const delta = Number(btn.dataset.delta);
-          await api(`/api/v1/admin/users/${btn.dataset.admGrant}/credits`, {
-            method: 'POST', body: { delta, reason: '管理员后台发放' },
-          });
-          await loadAdminUsers($('#admUserQuery').value.trim());
-          await refreshMe();
-          toast(`已发放 ${delta} 积分`);
-        } catch (e) { toast(e.message, true); }
-      });
-    });
-    $$('[data-adm-custom]', $('#adminUsersWrap')).forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const raw = prompt('请输入调整积分数（正数增加，负数扣减）：', '10000');
-        if (raw === null) return;
-        const delta = parseInt(raw, 10);
-        if (!Number.isFinite(delta) || delta === 0) { toast('请输入非零整数', true); return; }
-        try {
-          await api(`/api/v1/admin/users/${btn.dataset.admCustom}/credits`, {
-            method: 'POST', body: { delta, reason: '管理员自定义调整' },
-          });
-          await loadAdminUsers($('#admUserQuery').value.trim());
-          await refreshMe();
-          toast(`额度已调整 ${delta > 0 ? '+' : ''}${delta}`);
-        } catch (e) { toast(e.message, true); }
-      });
-    });
-  }
-
-  async function openTemplatesModal() {
-    await refreshTemplatesList();
-    openModal('modalTemplates');
-  }
-
-  async function refreshTemplatesList() {
-    const list = await api('/api/v1/templates');
-    const names = list.map((t) => t.name);
-    fillSelect($('#pTemplate'), names, S.project?.school_template || '通用');
-    fillSelect($('#newTemplate'), names);
-    fillSelect($('#expTemplate'), names, S.project?.school_template || '通用');
-    $('#templatesList').innerHTML = list.map((t) => `
-      <div class="tpl-item">
-        <div>
-          <strong>${esc(t.name)}</strong>
-          ${t.builtin ? '<span class="pill pill-muted">内置</span>' : '<span class="pill">自定义</span>'}
-          <div class="muted" style="font-size:12px">${esc(t.description || '')}</div>
-        </div>
-        ${t.builtin ? '' : `<button class="btn btn-xs btn-ghost" data-tdel="${esc(t.name)}">删除</button>`}
-      </div>
-    `).join('');
-    $$('[data-tdel]', $('#templatesList')).forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          await api(`/api/v1/templates/${encodeURIComponent(btn.dataset.tdel)}`, { method: 'DELETE' });
-          await refreshTemplatesList();
-          toast('模板已删除');
-        } catch (e) { toast(e.message, true); }
-      });
-    });
-  }
-
-  /* ================================================================ Mode B Modal */
-  function refreshEditorPreview() {
-    const pane = $('#sePreviewPane');
-    if (!pane || !S.project) return;
-    if (S.editorMode === 'edit') return;
-    pane.innerHTML = U.renderPaperPreview ? U.renderPaperPreview($('#seContent').value, S.project.id) : esc($('#seContent').value);
-    $$('.pv-cite', pane).forEach((btn) => {
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const idx = Number(btn.dataset.citeIdx || 0);
-        const selRefs = S.references.filter((r) => r.selected);
-        const target = selRefs[idx - 1];
-        const pop = $('#citePopover');
-        if (!pop || !target) return;
-        const rect = btn.getBoundingClientRect();
-        pop.innerHTML = `<strong>[${idx}] ${esc(target.title)}</strong><div class="muted">${esc(target.authors || '')} · ${esc(target.source || '')} (${esc(target.year || '-')})</div>${target.abstract ? `<div style="margin-top:4px">${esc(String(target.abstract).slice(0, 180))}…</div>` : ''}`;
-        pop.style.left = `${Math.min(window.innerWidth - 380, Math.max(12, rect.left))}px`;
-        pop.style.top = `${Math.min(window.innerHeight - 160, rect.bottom + 6)}px`;
-        pop.classList.remove('hidden');
-      });
-    });
-  }
-
-  function renderExportChecklistAndHistory(overrideChecklist = null) {
-    const cl = overrideChecklist || S.quality?.delivery_checklist;
-    const clBox = $('#deliveryChecklistBox');
-    if (clBox) {
-      if (cl && (cl.blocking || cl.recommended || cl.manual_checks)) {
-        clBox.classList.remove('hidden');
-        const li = (arr, emptyMsg) => (arr && arr.length) ? arr.map((x) => `<li>${esc(x)}</li>`).join('') : `<li class="muted">${emptyMsg}</li>`;
-        clBox.innerHTML = `
-          <div class="checklist-col"><h4>🚫 阻断定稿项</h4><ul>${li(cl.blocking, '无阻断问题')}</ul></div>
-          <div class="checklist-col"><h4>⚠️ 建议优化项</h4><ul>${li(cl.recommended, '已全部满足')}</ul></div>
-          <div class="checklist-col"><h4>✅ Word 人工核对</h4><ul>${li(cl.manual_checks, '无需额外核对')}</ul></div>
-        `;
-      } else {
-        clBox.classList.add('hidden');
-      }
-    }
-    const hWrap = $('#exportHistoryWrap');
-    if (hWrap && S.project) {
-      const hist = Array.isArray((S.project.meta || {}).export_history) ? S.project.meta.export_history : [];
-      if (!hist.length) {
-        hWrap.innerHTML = '';
-      } else {
-        hWrap.innerHTML = `<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">历史导出版本（保留最近 20 版）</div>
-          <table class="data-table">
-            <thead><tr><th>版本</th><th>格式</th><th>模板</th><th>字数</th><th>导出时间</th><th>下载</th></tr></thead>
-            <tbody>${hist.map((h) => `<tr>
-              <td>v${h.version}${h.is_draft ? ' <span class="pill pill-warn" style="font-size:10px">草稿</span>' : ''}</td>
-              <td>${esc(String(h.format || '').toUpperCase())}</td>
-              <td>${esc(h.template || '-')}</td>
-              <td>${h.chars || 0}</td>
-              <td>${esc(U.formatTime ? U.formatTime(h.created_at) : '')}</td>
-              <td><a href="${esc(h.download)}" class="btn btn-xs btn-ghost">下载</a></td>
-            </tr>`).join('')}</tbody>
-          </table>`;
-      }
-    }
-  }
-
-  async function openModeB(stage, modeOverride = null) {
-    if (!S.project) return;
-    S.modeBStage = stage;
-    const mode = modeOverride || $('#modeBPromptMode')?.value || 'agent';
-    if ($('#modeBPromptMode')) $('#modeBPromptMode').value = mode;
-    const gs = Number($('#wGroupSize')?.value || 2);
-    try {
-      const data = await api(`/api/v1/projects/${S.project.id}/stages/${stage}/prompt?group_size=${gs}&mode=${mode}`);
-      $('#modeBTitle').textContent = `外部 Agent 协议 (Mode B) · ${data.role || stage}`;
-      $('#modeBInput').value = '';
-      const box = $('#modeBPrompts');
-
-      if (stage === 'write') {
-        $('#modeBHint').textContent = '把每个分片 task.prompt 分别交给独立对话的 Agent 并行写作；回收时可直接粘贴单段 Markdown、多段用 ===TASK=== 分隔，或粘贴 JSON {"results": [...]}。';
-        $('#modeBSubmitLabel').textContent = '粘贴分片 Markdown 或 {"results": [...]}';
-        const tasks = data.tasks || [];
-        box.innerHTML = tasks.map((t, i) => `
-          <div class="prompt-card">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <strong>${esc(t.task_id)} · ${(t.sections || []).map((s) => esc(s.heading)).join(' / ')}（约 ${t.word_budget} 字）</strong>
-              <button class="btn btn-xs btn-ghost" data-cp-task="${i}">复制 System + Prompt</button>
-            </div>
-            <pre>${esc(t.prompt)}</pre>
-          </div>
-        `).join('') || '<div class="empty-hint">暂无写作分片</div>';
-        $$('[data-cp-task]', box).forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const t = tasks[Number(btn.dataset.cpTask)];
-            copyText(`【SYSTEM】\n${t.system}\n\n【USER】\n${t.prompt}`, `已复制 ${t.task_id}`);
-          });
-        });
-      } else {
-        $('#modeBHint').textContent = `将下方 Prompt 交给外部 Agent 执行，然后把其返回的 JSON 粘贴到输入框提交至 ${data.submit_endpoint}。`;
-        $('#modeBSubmitLabel').textContent = '粘贴外部 Agent 返回的 JSON 对象';
-        box.innerHTML = `
-          <div class="prompt-card">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <strong>${esc(data.role || stage)} Prompt</strong>
-              <button class="btn btn-xs btn-ghost" id="btnCopySinglePrompt">复制 System + Prompt</button>
-            </div>
-            <pre>${esc(data.prompt || '')}</pre>
-          </div>
-        `;
-        $('#btnCopySinglePrompt')?.addEventListener('click', () => {
-          copyText(`【SYSTEM】\n${data.system || ''}\n\n【USER】\n${data.prompt || ''}`, '已复制提示词');
-        });
-      }
-      openModal('modalModeB');
-    } catch (e) { toast(e.message, true); }
-  }
-
-  async function submitModeB() {
-    if (!S.project || !S.modeBStage) return;
-    const raw = $('#modeBInput').value.trim();
-    if (!raw) { toast('请先粘贴外部 Agent 返回的内容', true); return; }
-    try {
-      let body;
-      if (S.modeBStage === 'write') {
-        if (raw.startsWith('{')) {
-          body = JSON.parse(raw);
-        } else {
-          body = { results: raw.split(/\n?===TASK===\n?/).map((x) => x.trim()).filter(Boolean) };
-        }
-      } else {
-        const cleaned = raw.replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
-        body = JSON.parse(cleaned);
-      }
-      const res = await api(`/api/v1/projects/${S.project.id}/stages/${S.modeBStage}/submit`, {
-        method: 'POST', body,
-      });
-      if (S.modeBStage === 'write' && res && res.filled === 0) {
-        const unk = (res.unknown_headings || []).join('、');
-        const rej = (res.rejected_headings || []).join('、');
-        const amb = (res.ambiguous_headings || []).join('、');
-        toast(`未写入任何章节！未匹配：${unk || '无'}；被拦截：${rej || '无'}；同名歧义：${amb || '无'}`, true);
-        return;
-      }
-      closeModal('modalModeB');
-      await loadProject(S.project.id);
-      toast(`已提交 ${S.modeBStage} 阶段结果`);
-    } catch (e) { toast(`提交失败：${e.message}`, true); }
-  }
+  /* ================================================================ Wire ES Modules */
+  const _ctx = {
+    S, $, $$, esc, U, api, toast, openModal, closeModal, isWeb, fillSelect,
+    loadConfig, refreshMe, loadMeta, loadProjects, loadProject, refreshSilent,
+    switchTab, copyText, safeUrl, countChars, recommendedWordsFor,
+    safeGetStorage, safeSetStorage, safeRemoveStorage,
+    ONBOARD_DONE_KEY, GUIDE_HIDE_KEY,
+  };
+  const {
+    renderOnboarding, maybeAutoOpenOnboarding, openOnboarding, closeOnboarding,
+    renderOnboardingLiveStatus, renderGuideStrip, createDemoProject,
+  } = createOnboardingModule(_ctx);
+  const { renderLiteratureTab, renderReferences, renderSearchResults } = createLiteratureModule(_ctx);
+  const {
+    openSettingsModal, saveSettings, openCreditsModal, openTokensModal, refreshTokensList,
+    loadAdminOverview, loadAdminUsers, loadAdminRedeemCodes, openAdminModal,
+    openTemplatesModal, refreshTemplatesList,
+  } = createAccountAdminModule(_ctx);
+  const {
+    refreshEditorPreview, renderExportChecklistAndHistory, openModeB, submitModeB,
+  } = createEditorToolsModule(_ctx);
+  let doExport = async () => {};
 
   /* ================================================================ Event Binding */
   function bindEvents() {
@@ -1926,11 +1148,15 @@
           },
         });
         if (out) out.textContent = `✅ 连通正常（${res.model} · ${res.latency_ms}ms）`;
-        S.llmVerified = true;
+        const effMode = isWeb() ? ($('#cfgUseByok').checked ? 'byok' : 'platform') : (S.config?.effective_mode || 'local');
+        const hasKey = !!($('#cfgApiKey').value.trim() || S.config?.has_api_key);
+        S.llmVerifiedSig = `${effMode}|${$('#cfgBaseUrl').value.trim()}|${$('#cfgModel').value.trim() || 'deepseek-chat'}|${hasKey ? '1' : '0'}`;
         loadConfig().catch(() => {});
         toast('模型接口连通测试通过');
       } catch (err) {
+        S.llmVerifiedSig = '';
         if (out) out.textContent = `❌ ${err.message}`;
+        loadConfig().catch(() => {});
         toast(err.message, true);
       } finally {
         btn.disabled = false;
@@ -2232,30 +1458,21 @@
     // Create project
     let newWordsTouched = false;
     $('#newWords')?.addEventListener('input', () => { newWordsTouched = true; });
-    $('#newDocType')?.addEventListener('change', () => {
+    const syncNewWords = () => {
       if (newWordsTouched) return;
-      const dt = $('#newDocType').value;
-      if (dt === '设计方案报告') $('#newWords').value = 1500;
-      else if (dt === '文献综述') $('#newWords').value = 2000;
-      else if (dt === '开题报告') $('#newWords').value = 2000;
-      else {
-        const w = S.meta?.degree_profiles?.[$('#newDegree').value]?.words;
-        if (w) $('#newWords').value = w;
-      }
-    });
+      $('#newWords').value = recommendedWordsFor($('#newDocType').value, $('#newDegree').value);
+    };
+    $('#newDocType')?.addEventListener('change', syncNewWords);
     const openCreate = () => {
       newWordsTouched = false;
       $('#newTitle').value = '';
       $('#newMaterial').value = '';
+      syncNewWords();
       openModal('modalCreate');
     };
     $('#btnNewProject').addEventListener('click', openCreate);
     $('#btnWelcomeCreate').addEventListener('click', openCreate);
-    $('#newDegree').addEventListener('change', () => {
-      if (newWordsTouched) return;
-      const w = S.meta?.degree_profiles?.[$('#newDegree').value]?.words;
-      if (w) $('#newWords').value = w;
-    });
+    $('#newDegree').addEventListener('change', syncNewWords);
     $('#btnConfirmCreate').addEventListener('click', async () => {
       const title = $('#newTitle').value.trim();
       if (title.length < 2) { toast('标题至少 2 个字', true); return; }
@@ -2279,7 +1496,15 @@
     });
 
     // Pipeline & Console
-    $('#btnRunAll').addEventListener('click', () => startRun(['plan', 'literature', 'write', 'review', 'edit']));
+    $('#btnRunAll').addEventListener('click', () => {
+      const hasProse = S.sections.some((s) => (s.content || '').trim().length > 0);
+      if (hasProse) {
+        const onlyEmpty = !confirm('检测到项目已有写好的正文章节！\n\n• 点「确定」：重写全部章节（原稿自动留存历史快照）\n• 点「取消」：仅补写空白章节，保护现有手稿');
+        startRun(['plan', 'literature', 'write', 'review', 'edit'], { only_empty: onlyEmpty });
+        return;
+      }
+      startRun(['plan', 'literature', 'write', 'review', 'edit'], { only_empty: true });
+    });
     $('#btnCancelJob').addEventListener('click', async () => {
       if (!S.project) return;
       try {
@@ -2325,6 +1550,19 @@
     $('#pFileInput').addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file || !S.project) return;
+      const localMat = $('#pMaterial').value;
+      if (localMat !== (S.project.material || '')) {
+        try {
+          await api(`/api/v1/projects/${S.project.id}`, {
+            method: 'PATCH', body: { material: localMat },
+          });
+          S.project.material = localMat;
+        } catch (saveErr) {
+          e.target.value = '';
+          toast(`上传前保存手写素材失败：${saveErr.message}`, true);
+          return;
+        }
+      }
       const fd = new FormData();
       fd.append('file', file);
       try {
@@ -2336,7 +1574,10 @@
         } else {
           toast(`已解析并并入素材：${file.name}（${res.chars} 字）`);
         }
-      } catch (err) { toast(err.message, true); }
+      } catch (err) {
+        e.target.value = '';
+        toast(err.message, true);
+      }
     });
     $('#btnRunPlan').addEventListener('click', () => startRun(['plan']));
     $('#btnModeBPlan').addEventListener('click', () => openModeB('plan'));
@@ -2380,536 +1621,40 @@
     });
     $('#btnAddOutlineRow').addEventListener('click', () => {
       S.outlineDraft.push({ level: 2, heading: '新章节', target_words: 600, intent: '' });
-      const meta = S.project.meta || {};
-    const hasBackup = !!((meta.outline_backup || {}).sections || []).length;
-    $('#btnRestoreOutline')?.classList.toggle('hidden', !hasBackup);
-    const orphans = meta.orphaned_sections || [];
-    const oBanner = $('#orphanedBanner');
-    if (oBanner) {
-      oBanner.classList.toggle('hidden', !orphans.length);
-      if (orphans.length) {
-        $('#orphanedText').textContent = `重新规划后有 ${orphans.length} 个含正文的旧章节未被匹配（${orphans.map((x) => x.heading).join('、')}），已安全保留，不会丢失。`;
-      }
-    }
-    renderOutlineEditor();
+      syncOutlineBanners();
+      renderOutlineEditor();
     });
     $('#btnSaveOutline').addEventListener('click', async () => {
       if (!S.project) return;
       try {
-        await api(`/api/v1/projects/${S.project.id}/outline`, { method: 'PUT', body: { outline: S.outlineDraft } });
+        await api(`/api/v1/projects/${S.project.id}/outline`, {
+          method: 'PUT', body: { outline: S.outlineDraft },
+        });
         await refreshSilent(S.project.id);
         toast('大纲已保存');
-      } catch (e) { toast(e.message, true); }
-    });
-
-    // Tab 2: Literature
-    $('#btnRunLit').addEventListener('click', () => startRun(['literature'], { respect_user_selection: false }));
-    $('#btnModeBLit').addEventListener('click', () => openModeB('literature'));
-    $('#btnOpenPaste').addEventListener('click', () => { $('#pasteText').value = ''; openModal('modalPaste'); });
-    $('#btnCnkiImportShortcut')?.addEventListener('click', () => { $('#pasteText').value = ''; openModal('modalPaste'); });
-    $$('[data-cnki-jump]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const kw = ($('#sQuery')?.value || '').trim() || (S.project?.title || '').trim();
-        const enc = encodeURIComponent(kw);
-        const site = btn.dataset.cnkiJump;
-        const urls = {
-          cnki: { name: '知网 CNKI', url: kw ? `https://kns.cnki.net/kns8s/defaultresult/index?korder=SU&kw=${enc}` : 'https://kns.cnki.net/kns8s/search' },
-          wanfang: { name: '万方数据', url: kw ? `https://s.wanfangdata.com.cn/paper?q=${enc}` : 'https://s.wanfangdata.com.cn/paper' },
-          cqvip: { name: '维普网', url: kw ? `https://www.cqvip.com/search?k=${enc}` : 'https://www.cqvip.com/' },
-          baidu: { name: '百度学术', url: kw ? `https://xueshu.baidu.com/s?wd=${enc}` : 'https://xueshu.baidu.com/' },
-        };
-        const target = urls[site];
-        if (!target) return;
-        if (kw && navigator.clipboard?.writeText) {
-          navigator.clipboard.writeText(kw).catch(() => {});
-        }
-        window.open(target.url, '_blank', 'noopener,noreferrer');
-        toast(`已打开${target.name}${kw ? '（已复制检索词防登录丢词）' : ''} → 勾选导出 RefWorks / GB/T 7714 后回来导入`);
-      });
-    });
-    $('#pasteFileInput')?.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      if (!file || !S.project) return;
-      const fd = new FormData();
-      fd.append('file', file);
-      try {
-        const res = await api(`/api/v1/projects/${S.project.id}/references/import-file`, { method: 'POST', formData: fd });
-        closeModal('modalPaste');
-        await refreshSilent(S.project.id);
-        const absTip = res.with_abstract ? `，含摘要 ${res.with_abstract} 篇` : '';
-        toast(`已识别 ${res.format}：解析 ${res.parsed} 条，新增 ${res.added} 篇${absTip}`);
-      } catch (err) {
-        toast(err.message, true);
-      } finally {
-        e.target.value = '';
-      }
-    });
-    $('#btnCopyGbt')?.addEventListener('click', async () => {
-      if (!S.project) return;
-      try {
-        const res = await api(`/api/v1/projects/${S.project.id}/references/gbt7714?selected_only=true`);
-        if (!res.count) {
-          toast('暂无已勾选文献可复制', true);
+      } catch (e) {
+        if (e.status === 409) {
+          if (!confirm(`${e.message}\n\n确认删除这些章节？（系统会自动备份至「待恢复旧章节」及撤销栈，可随时找回）`)) return;
+          try {
+            await api(`/api/v1/projects/${S.project.id}/outline`, {
+              method: 'PUT', body: { outline: S.outlineDraft, confirm_delete: true },
+            });
+            await refreshSilent(S.project.id);
+            toast('大纲已保存（被移除的含稿章节已备份，可随时恢复）');
+          } catch (err2) { toast(err2.message, true); }
           return;
         }
-        await copyText(res.text, `已复制 ${res.count} 条 GB/T 7714—2015 规范清单`);
-        const warnCount = (res.items || []).filter((it) => (it.warnings || []).length > 0).length;
-        if (warnCount > 0) {
-          setTimeout(() => toast(`提示：其中 ${warnCount} 条存在缺作者/年份/页码，建议导出前核对`, false), 3200);
-        }
-      } catch (err) {
-        toast(err.message, true);
-      }
-    });
-    $('#btnSubmitPaste').addEventListener('click', async () => {
-      if (!S.project) return;
-      try {
-        const res = await api(`/api/v1/projects/${S.project.id}/references/paste`, {
-          method: 'POST', body: { text: $('#pasteText').value, origin: 'paste' },
-        });
-        closeModal('modalPaste');
-        await refreshSilent(S.project.id);
-        const fmt = res.format ? `【${res.format}】` : '';
-        const absTip = res.with_abstract ? `，含摘要 ${res.with_abstract} 篇` : '';
-        toast(`${fmt}解析 ${res.parsed} 条，新增入库 ${res.added} 篇${absTip}`);
-      } catch (e) { toast(e.message, true); }
-    });
-    $('#btnToggleManualRef').addEventListener('click', () => $('#manualRefForm').classList.toggle('hidden'));
-    $('#btnCancelManualRef').addEventListener('click', () => $('#manualRefForm').classList.add('hidden'));
-    $('#btnSaveManualRef').addEventListener('click', async () => {
-      if (!S.project) return;
-      const title = $('#mrTitle').value.trim();
-      if (title.length < 2) { toast('请填写文献题名', true); return; }
-      try {
-        await api(`/api/v1/projects/${S.project.id}/references`, {
-          method: 'POST',
-          body: {
-            items: [{
-              title,
-              authors: $('#mrAuthors').value.trim(),
-              source: $('#mrSource').value.trim(),
-              year: $('#mrYear').value.trim(),
-              kind: $('#mrKind').value,
-              volume: $('#mrVolume').value.trim(),
-              issue: $('#mrIssue').value.trim(),
-              pages: $('#mrPages').value.trim(),
-              doi: $('#mrDoi').value.trim(),
-              selected: true,
-              origin: 'custom',
-            }],
-          },
-        });
-        ['#mrTitle', '#mrAuthors', '#mrSource', '#mrYear', '#mrVolume', '#mrIssue', '#mrPages', '#mrDoi'].forEach((s) => { $(s).value = ''; });
-        $('#manualRefForm').classList.add('hidden');
-        await refreshSilent(S.project.id);
-        toast('已添加文献');
-      } catch (e) { toast(e.message, true); }
-    });
-    $('#btnSearchLit').addEventListener('click', async () => {
-      const q = $('#sQuery').value.trim();
-      if (!q) { toast('请输入检索词', true); return; }
-      $('#searchResults').innerHTML = '<div class="empty-hint">正在检索真实学术数据库…</div>';
-      try {
-        const res = await api('/api/v1/search', {
-          method: 'POST',
-          body: {
-            query: q,
-            lang: $('#sLang').value || null,
-            kind: $('#sKind').value || null,
-            year_from: $('#sYearFrom').value ? Number($('#sYearFrom').value) : null,
-            year_to: $('#sYearTo').value ? Number($('#sYearTo').value) : null,
-            limit: 20,
-          },
-        });
-        S.searchResults = res.items || [];
-        renderSearchResults();
-      } catch (e) {
-        $('#searchResults').innerHTML = `<div class="empty-hint">${esc(e.message)}</div>`;
+        toast(e.message, true);
       }
     });
 
-    // Tab 3: Write
-    $('#btnWriteEmpty').addEventListener('click', () => startRun(['write'], {
-      only_empty: true, group_size: Number($('#wGroupSize').value) || 2,
+    ({ doExport } = bindEditorAndExportEvents({
+      S, $, $$, esc, U, api, toast, openModal, closeModal, isWeb,
+      countChars, recommendedWordsFor, loadProjects, loadProject, refreshSilent, refreshMe,
+      loadQuality, loadActivities, startRun,
+      renderReferences, renderSearchResults, refreshEditorPreview, renderExportChecklistAndHistory,
+      openModeB, submitModeB, openCreditsModal, loadAdminRedeemCodes, copyText,
     }));
-    $('#btnWriteAll').addEventListener('click', () => startRun(['write'], {
-      only_empty: false, group_size: Number($('#wGroupSize').value) || 2,
-    }));
-    $('#btnModeBWrite').addEventListener('click', () => openModeB('write'));
-    const saveDraftDebounced = (U.debounce ? U.debounce : (fn) => fn)((sid, val) => {
-      if (sid && U.saveDraft) U.saveDraft(sid, val);
-    }, 350);
-    $('#seContent').addEventListener('input', () => {
-      const val = $('#seContent').value;
-      $('#seCharCount').textContent = `${countChars(val)} 字`;
-      S.secDirty = true;
-      $('#seUnsavedBadge')?.classList.remove('hidden');
-      const hint = $('#seDraftHint');
-      if (hint) hint.textContent = '有未保存修改（已自动暂存本地草稿）';
-      saveDraftDebounced(S.selectedSecId, val);
-      refreshEditorPreview();
-      if ($('#seAutoSave')?.checked) autoSaveSectionDebounced();
-    });
-    const saveCurrentSection = async (silent = false) => {
-      if (!S.selectedSecId) return false;
-      try {
-        await api(`/api/v1/sections/${S.selectedSecId}`, {
-          method: 'PATCH',
-          body: {
-            heading: $('#seHeading').value.trim(),
-            target_words: Number($('#seTargetWords').value) || 600,
-            intent: $('#seIntent').value.trim(),
-            content: $('#seContent').value,
-          },
-        });
-        U.clearDraft?.(S.selectedSecId);
-        S.secDirty = false;
-        $('#seUnsavedBadge')?.classList.add('hidden');
-        const hint = $('#seDraftHint');
-        if (hint) hint.textContent = silent ? '已自动保存' : '已保存';
-        await refreshSilent(S.project.id);
-        if (!silent) toast('章节已保存（已自动保留历史快照）');
-        return true;
-      } catch (e) {
-        if (!silent) toast(e.message, true);
-        return false;
-      }
-    };
-    const autoSaveSectionDebounced = (U.debounce ? U.debounce : (fn) => fn)(() => {
-      if (S.secDirty && S.selectedSecId) saveCurrentSection(true);
-    }, 3000);
-    $('#btnSaveSection').addEventListener('click', () => saveCurrentSection(false));
-    $('#btnInsertFormula')?.addEventListener('click', () => {
-      const ta = $('#seContent');
-      const snippet = '\n\n$$ y = \\alpha x^2 + \\beta x + \\epsilon $$\n\n';
-      const start = ta.selectionStart || ta.value.length;
-      ta.value = ta.value.slice(0, start) + snippet + ta.value.slice(ta.selectionEnd || start);
-      ta.dispatchEvent(new Event('input'));
-      ta.focus();
-      toast('已插入公式模板，导出 Word 时自动居中编号');
-    });
-    $('#secFigureInput')?.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      if (!file || !S.project) return;
-      const fd = new FormData();
-      fd.append('file', file);
-      try {
-        const res = await api(`/api/v1/projects/${S.project.id}/figures`, { method: 'POST', formData: fd });
-        const ta = $('#seContent');
-        const snippet = `\n\n${res.markdown}\n\n`;
-        const start = ta.selectionStart || ta.value.length;
-        ta.value = ta.value.slice(0, start) + snippet + ta.value.slice(ta.selectionEnd || start);
-        ta.dispatchEvent(new Event('input'));
-        toast('图片已安全上传并插入正文（导出 Word 自动图题编号）');
-      } catch (err) {
-        toast(err.message, true);
-      } finally {
-        e.target.value = '';
-      }
-    });
-    $('#btnSecHistory')?.addEventListener('click', async () => {
-      if (!S.selectedSecId) return;
-      try {
-        const list = await api(`/api/v1/sections/${S.selectedSecId}/revisions?limit=8`);
-        const box = $('#secHistoryList');
-        const reasonMap = {
-          manual: '手动保存前',
-          ai_write: 'AI 写作覆盖前',
-          ai_edit: 'AI 统合覆盖前',
-          before_restore: '回滚前备份',
-        };
-        if (!list.length) {
-          box.innerHTML = '<div class="empty-hint">暂无历史快照（后续保存或 AI 重写会自动留存）</div>';
-        } else {
-          box.innerHTML = list.map((rv) => `
-            <div class="rev-item">
-              <div class="rev-item-head">
-                <div>
-                  <span class="pill pill-muted">${esc(reasonMap[rv.reason] || rv.reason)}</span>
-                  <span class="muted" style="font-size:11.5px;margin-left:6px">${esc(U.formatTime ? U.formatTime(rv.created_at) : '')} · ${countChars(rv.content)} 字</span>
-                </div>
-                <button class="btn btn-xs btn-primary" data-rev-restore="${esc(rv.id)}" type="button">恢复此版本</button>
-              </div>
-              <pre>${esc((rv.content || '').slice(0, 320))}${(rv.content || '').length > 320 ? '…' : ''}</pre>
-            </div>
-          `).join('');
-          $$('[data-rev-restore]', box).forEach((btn) => {
-            btn.addEventListener('click', async () => {
-              if (!confirm('确认恢复该历史版本？当前内容会先自动备份。')) return;
-              try {
-                await api(`/api/v1/sections/${S.selectedSecId}/revisions/${btn.dataset.revRestore}/restore`, { method: 'POST' });
-                U.clearDraft?.(S.selectedSecId);
-                S.secDirty = false;
-                closeModal('modalSecHistory');
-                await refreshSilent(S.project.id);
-                toast('已恢复所选历史版本');
-              } catch (err) { toast(err.message, true); }
-            });
-          });
-        }
-        openModal('modalSecHistory');
-      } catch (err) { toast(err.message, true); }
-    });
-    $('#btnRewriteSection').addEventListener('click', () => {
-      if (!S.selectedSecId) return;
-      startRun(['write'], { section_ids: [S.selectedSecId], group_size: 1 });
-    });
-    $('#btnSaveAbstract').addEventListener('click', async () => {
-      if (!S.project) return;
-      try {
-        await api(`/api/v1/projects/${S.project.id}`, {
-          method: 'PATCH',
-          body: {
-            abstract: {
-              abstract_zh: $('#absZh').value,
-              keywords_zh: $('#kwZh').value,
-              abstract_en: $('#absEn').value,
-              keywords_en: $('#kwEn').value,
-            },
-          },
-        });
-        await refreshSilent(S.project.id);
-        toast('摘要已保存');
-      } catch (e) { toast(e.message, true); }
-    });
-
-    // Tab 4: Review
-    $('#btnRefreshQuality').addEventListener('click', loadQuality);
-    $('#btnRunReview').addEventListener('click', () => startRun(['review']));
-    $('#btnModeBReview').addEventListener('click', () => openModeB('review'));
-    $('#btnFixTerms').addEventListener('click', async () => {
-      if (!S.project) return;
-      try {
-        const res = await api(`/api/v1/projects/${S.project.id}/fix-terms`, { method: 'POST' });
-        await refreshSilent(S.project.id);
-        await loadQuality();
-        toast(`已统一 ${res.replacements} 处术语（涉及 ${res.modified_sections} 节）`);
-      } catch (e) { toast(e.message, true); }
-    });
-    $('#btnRenumber').addEventListener('click', async () => {
-      if (!S.project) return;
-      try {
-        const res = await api(`/api/v1/projects/${S.project.id}/renumber`, { method: 'POST' });
-        await refreshSilent(S.project.id);
-        await loadQuality();
-        toast(`清理越界章节 ${res.bad_citation_sections} 处，引用重排：${res.renumber?.changed ? '已完成' : '无需调整'}`);
-      } catch (e) { toast(e.message, true); }
-    });
-
-    // Tab 5: Export
-    $('#btnRunEdit').addEventListener('click', () => startRun(['edit']));
-    $('#btnModeBEdit').addEventListener('click', () => openModeB('edit'));
-    const doExport = async (format) => {
-      if (!S.project) return;
-      if (S.secDirty) {
-        const savedOk = await saveCurrentSection(true);
-        if (!savedOk && !confirm('当前章节自动保存失败，导出可能不包含未保存草稿。是否继续？')) return;
-      }
-      try {
-        const res = await api(`/api/v1/projects/${S.project.id}/export`, {
-          method: 'POST', body: { format, template: $('#expTemplate').value },
-        });
-        if (res.can_export === false && (res.warnings || []).length) {
-          toast(`已作为草稿导出 v${res.version}（仍有阻断问题：${res.warnings[0]}）`, true);
-        } else if ((res.missing_figures || []).length) {
-          toast(`已导出 ${format.toUpperCase()} v${res.version}（缺图 ${res.missing_figures.length} 处，已插入占位）`, true);
-        } else {
-          toast(`已导出 ${format.toUpperCase()} v${res.version}`);
-        }
-        $('#exportResult').textContent = `导出成功：v${res.version} ${format.toUpperCase()}（模板：${res.template_used || $('#expTemplate').value}，${res.size} bytes，${res.chars} 字，${res.references} 篇文献）`;
-        if (S.project) {
-          S.project.meta = { ...(S.project.meta || {}), export_history: res.export_history || [] };
-        }
-        renderExportChecklistAndHistory(res.delivery_checklist || null);
-        const a = document.createElement('a');
-        a.href = res.download;
-        a.click();
-      } catch (e) { toast(e.message, true); }
-    };
-    $('#btnExportDocx').addEventListener('click', () => doExport('docx'));
-    $('#btnExportMd').addEventListener('click', () => doExport('md'));
-    $('#btnRefreshLogs').addEventListener('click', loadActivities);
-
-    // Mode B submit & mode switch
-    $('#btnSubmitModeB').addEventListener('click', submitModeB);
-    $('#modeBPromptMode')?.addEventListener('change', () => {
-      if (S.modeBStage) openModeB(S.modeBStage, $('#modeBPromptMode').value);
-    });
-
-    // v2.6: Project search & pagination
-    const searchProjDebounced = (U.debounce ? U.debounce : (fn) => fn)(() => loadProjects(), 300);
-    $('#projSearchInput')?.addEventListener('input', (e) => {
-      S.projQuery = e.target.value.trim();
-      searchProjDebounced();
-    });
-    $('#btnLoadMoreProj')?.addEventListener('click', () => loadProjects({ append: true }));
-
-    // v2.6: Reference local filter bar
-    ['#refFilterYear', '#refFilterLang', '#refFilterKind', '#refFilterHideUnverified'].forEach((sel) => {
-      $(sel)?.addEventListener('input', renderReferences);
-      $(sel)?.addEventListener('change', renderReferences);
-    });
-
-    // v2.6: Editor mode toggle (edit / split / preview) & Ctrl+S shortcut
-    $$('.editor-mode-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        S.editorMode = btn.dataset.emode || 'edit';
-        $$('.editor-mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
-        const wrap = $('#seSplitWrap');
-        if (wrap) wrap.className = `editor-split-box mode-${S.editorMode}`;
-        refreshEditorPreview();
-      });
-    });
-    document.addEventListener('keydown', (ev) => {
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's' && S.activeTab === 'write' && S.selectedSecId) {
-        ev.preventDefault();
-        saveCurrentSection(false);
-      }
-    });
-    document.addEventListener('click', () => $('#citePopover')?.classList.add('hidden'));
-
-    // v2.6: Inline selection polish + Diff modal
-    const runPolish = async (ctx) => {
-      try {
-        toast('正在生成局部改写建议…');
-        const res = await api(`/api/v1/sections/${ctx.sid}/polish`, {
-          method: 'POST',
-          body: {
-            selected_text: ctx.selectedText,
-            action: ctx.action,
-            instruction: ctx.instruction || '',
-            context_before: ctx.before,
-            context_after: ctx.after,
-          },
-        });
-        S.polishCtx = { ...ctx, revised: res.revised };
-        const diffRows = U.computeLineDiff ? U.computeLineDiff(ctx.selectedText, res.revised) : [];
-        $('#polishDiffMeta').textContent = `模型：${res.model} · 用量 ${res.total_tokens || 0} tokens${res.credits_used ? ` · 消耗 ${res.credits_used} 积分` : ''}`;
-        $('#polishDiffBody').innerHTML = diffRows.map((r) => `<div class="diff-row ${r.type}">${esc(r.text)}</div>`).join('');
-        openModal('modalPolishDiff');
-        if (isWeb()) refreshMe().catch(() => {});
-      } catch (e) { toast(e.message, true); }
-    };
-    $$('[data-polish]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (!S.selectedSecId) return;
-        const ta = $('#seContent');
-        const start = ta.selectionStart || 0;
-        const end = ta.selectionEnd || 0;
-        const selected = ta.value.slice(start, end).trim();
-        if (!selected) { toast('请先在正文框中选中一段文字', true); return; }
-        const action = btn.dataset.polish;
-        let instruction = '';
-        if (action === 'custom') {
-          instruction = prompt('请输入改写要求或导师批注：', '') || '';
-          if (!instruction.trim()) return;
-        }
-        runPolish({
-          sid: S.selectedSecId,
-          start,
-          end,
-          selectedText: ta.value.slice(start, end),
-          action,
-          instruction,
-          before: ta.value.slice(Math.max(0, start - 300), start),
-          after: ta.value.slice(end, end + 300),
-        });
-      });
-    });
-    $('#btnPolishRetry')?.addEventListener('click', () => { if (S.polishCtx) runPolish(S.polishCtx); });
-    $('#btnPolishAccept')?.addEventListener('click', () => {
-      const ctx = S.polishCtx;
-      if (!ctx) return;
-      const ta = $('#seContent');
-      ta.value = ta.value.slice(0, ctx.start) + ctx.revised + ta.value.slice(ctx.end);
-      ta.dispatchEvent(new Event('input'));
-      closeModal('modalPolishDiff');
-      toast('已采纳替换（请点击保存或等待自动保存）');
-    });
-
-    // v2.6: Draft recovery (truncated continue / pending apply / clear)
-    $('#btnContinueTruncated')?.addEventListener('click', async () => {
-      const trunc = (S.project?.meta || {}).truncated_drafts || [];
-      if (!trunc.length || !S.project) return;
-      const item = trunc[trunc.length - 1];
-      const sid = item.section_id || S.selectedSecId;
-      if (!sid) { toast('找不到对应章节', true); return; }
-      try {
-        toast('正在无缝续写截断稿…');
-        const res = await api(`/api/v1/sections/${sid}/continue`, { method: 'POST', body: { draft_text: item.content || '' } });
-        S.selectedSecId = sid;
-        await api(`/api/v1/sections/${sid}`, { method: 'PATCH', body: { content: res.merged_text } });
-        await api(`/api/v1/projects/${S.project.id}/drafts?kind=truncated`, { method: 'DELETE' });
-        await loadProject(S.project.id);
-        toast('已续写并保存至章节正文');
-      } catch (e) { toast(e.message, true); }
-    });
-    $('#btnClearDrafts')?.addEventListener('click', async () => {
-      if (!S.project) return;
-      await api(`/api/v1/projects/${S.project.id}/drafts`, { method: 'DELETE' });
-      await loadProject(S.project.id);
-      toast('已清除异常稿件提示');
-    });
-    $('#btnApplyPendingDraft')?.addEventListener('click', async () => {
-      const pend = (S.project?.meta || {}).pending_drafts || [];
-      if (!pend.length || !S.selectedSecId || !S.project) return;
-      if (!confirm('确定将最近一份待确认候选稿写入当前选中章节？（原稿会自动备份快照）')) return;
-      await api(`/api/v1/sections/${S.selectedSecId}`, { method: 'PATCH', body: { content: pend[pend.length - 1].content || '' } });
-      await api(`/api/v1/projects/${S.project.id}/drafts?kind=pending`, { method: 'DELETE' });
-      await loadProject(S.project.id);
-      toast('已采纳候选稿');
-    });
-
-    // v2.6: Pending revisions relay, receipt banner, quick start wizard, redeem codes
-    $('#btnContinueRevisions')?.addEventListener('click', () => {
-      const ids = (S.project?.meta || {}).pending_revisions || [];
-      if (!ids.length) return;
-      startRun(['edit'], { section_ids: ids });
-    });
-    $('#btnReceiptExportDocx')?.addEventListener('click', () => doExport('docx'));
-    $('#btnCloseReceipt')?.addEventListener('click', () => $('#runReceiptBanner')?.classList.add('hidden'));
-    $('#btnWelcomeQuick')?.addEventListener('click', () => openModal('modalQuickStart'));
-    $('#btnQuickStartGo')?.addEventListener('click', async () => {
-      const title = $('#qsTitle')?.value.trim();
-      if (!title || title.length < 2) { toast('请输入至少 2 个字的题目', true); return; }
-      try {
-        const proj = await api('/api/v1/projects', {
-          method: 'POST',
-          body: {
-            title,
-            doc_type: $('#qsDocType')?.value || '毕业初稿',
-            school_template: $('#qsTemplate')?.value || '通用',
-            material: $('#qsMaterial')?.value.trim() || '',
-          },
-        });
-        await api(`/api/v1/projects/${proj.id}/outline/default`, { method: 'POST', body: { confirm: true } });
-        closeModal('modalQuickStart');
-        await loadProjects();
-        await loadProject(proj.id);
-        toast('已极速创建项目并生成大纲骨架');
-      } catch (e) { toast(e.message, true); }
-    });
-    $('#btnRedeemCode')?.addEventListener('click', async () => {
-      const code = ($('#redeemCodeInput')?.value || '').trim();
-      if (!code) { toast('请输入兑换码', true); return; }
-      try {
-        const res = await api('/api/v1/me/redeem', { method: 'POST', body: { code } });
-        $('#redeemCodeInput').value = '';
-        toast(`兑换成功！到账 ${res.credits_added} 积分，当前余额 ${res.credit_balance}`);
-        await openCreditsModal();
-      } catch (e) { toast(e.message, true); }
-    });
-    $('#btnGenRedeemCodes')?.addEventListener('click', async () => {
-      const credits = Number($('#admRedeemCredits')?.value || 0);
-      const count = Number($('#admRedeemCount')?.value || 1);
-      const note = ($('#admRedeemNote')?.value || '').trim();
-      try {
-        const res = await api('/api/v1/admin/redeem-codes', { method: 'POST', body: { credits, count, note } });
-        toast(`已生成 ${res.count} 个兑换码`);
-        await loadAdminRedeemCodes();
-      } catch (e) { toast(e.message, true); }
-    });
   }
 
   document.addEventListener('DOMContentLoaded', init);
-})();

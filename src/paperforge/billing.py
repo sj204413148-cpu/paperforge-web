@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from . import storage
@@ -153,7 +154,7 @@ def estimate_run_cost(
         pending_words = sum(
             int(s.get("target_words") or 600)
             for s in sections
-            if len((s.get("content") or "").strip()) < 80
+            if len(re.sub(r"\s+", "", s.get("content") or "")) == 0
         )
     elif sections:
         pending_words = sum(int(s.get("target_words") or 600) for s in sections)
@@ -169,7 +170,7 @@ def estimate_run_cost(
     if "literature" in stage_set:
         prompt_est += 1200
         completion_est += 600
-    if "write" in stage_set:
+    if "write" in stage_set and pending_words > 0:
         out_w = max(500, pending_words)
         prompt_est += int(out_w * 1.4) + 1200
         completion_est += int(out_w * 1.8)

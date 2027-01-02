@@ -162,21 +162,24 @@ def load_config() -> dict[str, Any]:
         except Exception:
             pass
 
-    # Environment variable overrides
-    env_map = [
-        ("LLM_BASE_URL", "llm_base_url"),
+    # Strict layer priority: DEFAULTS < config.json < .env < os.environ
+    # Within each layer, LLM_* always takes precedence over OPENAI_* aliases.
+    dotenv = _load_dotenv()
+    alias_pairs = [
         ("OPENAI_BASE_URL", "llm_base_url"),
-        ("LLM_API_KEY", "llm_api_key"),
+        ("LLM_BASE_URL", "llm_base_url"),
         ("OPENAI_API_KEY", "llm_api_key"),
+        ("LLM_API_KEY", "llm_api_key"),
         ("LLM_MODEL", "llm_model"),
         ("OPENALEX_MAILTO", "openalex_mailto"),
         ("CROSSREF_MAILTO", "crossref_mailto"),
         ("SEMANTIC_API_KEY", "semantic_api_key"),
     ]
-    for env_key, cfg_key in env_map:
-        v = _env(env_key)
-        if v:
-            cfg[cfg_key] = v
+    for source_map in (dotenv, os.environ):
+        for env_key, cfg_key in alias_pairs:
+            v = source_map.get(env_key)
+            if v is not None and v != "":
+                cfg[cfg_key] = v
 
     for int_env, cfg_key, lo, hi in (
         ("LLM_TIMEOUT", "llm_timeout", 10, 600),

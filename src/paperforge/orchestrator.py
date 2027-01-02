@@ -183,6 +183,22 @@ def _rebalance_words(nodes: list[dict[str, Any]], target: int) -> None:
             n["words"] = max(100, int(n["words"] * k))
 
 
+_EXCLUSIVE_TERM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("登录", "注册", "注销", "登出"),
+    ("前端", "后端"),
+    ("客户端", "服务端"),
+    ("导入", "导出"),
+    ("上传", "下载"),
+    ("加密", "解密"),
+    ("国内", "国外"),
+    ("优势", "局限", "不足"),
+    ("训练", "推理"),
+)
+_GENERIC_HEADING_SUFFIX_RE = re.compile(
+    r"(?:功能模块设计|模块设计与实现|模块设计|系统设计|功能设计|设计与实现|模块实现|系统实现|设计|实现|分析|研究|综述)$"
+)
+
+
 def _heading_similarity(a: str, b: str) -> float:
     na = norm_heading(strip_numbering(a))
     nb = norm_heading(strip_numbering(b))
@@ -190,20 +206,119 @@ def _heading_similarity(a: str, b: str) -> float:
         return 0.0
     if na == nb:
         return 1.0
+    # Reject pairings that differ on mutually exclusive domain concepts (e.g. 登录 vs 注册)
+    for grp in _EXCLUSIVE_TERM_GROUPS:
+        hits_a = {w for w in grp if w in na}
+        hits_b = {w for w in grp if w in nb}
+        if hits_a and hits_b and hits_a.isdisjoint(hits_b):
+            return 0.0
+    # Strip generic suffixes to compare core topic terms rather than shared "...模块设计"
+    ca = _GENERIC_HEADING_SUFFIX_RE.sub("", na).strip() or na
+    cb = _GENERIC_HEADING_SUFFIX_RE.sub("", nb).strip() or nb
+    if ca != cb and na not in nb and nb not in na:
+        common = set(ca) & set(cb)
+        if len(ca) >= 2 and len(cb) >= 2 and len(common) < 2:
+            return 0.0
     if len(na) >= 2 and len(nb) >= 2 and (na in nb or nb in na):
         return max(0.75, min(len(na), len(nb)) / max(len(na), len(nb)))
-    bga = {na[i : i + 2] for i in range(len(na) - 1)} if len(na) >= 2 else {na}
-    bgb = {nb[i : i + 2] for i in range(len(nb) - 1)} if len(nb) >= 2 else {nb}
+    bga = {ca[i : i + 2] for i in range(len(ca) - 1)} if len(ca) >= 2 else {ca}
+    bgb = {cb[i : i + 2] for i in range(len(cb) - 1)} if len(cb) >= 2 else {cb}
     union = len(bga | bgb)
     jaccard = (len(bga & bgb) / union) if union else 0.0
-    seq_ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+    seq_ratio = difflib.SequenceMatcher(None, ca, cb).ratio()
     return max(jaccard, seq_ratio)
 
 
-def _backup_outline(pid: str, existing: list[dict[str, Any]], reason: str) -> None:
-    if not existing:
-        return
-    snap = [
+def normalize_truncated_drafts(raw: Any, sections: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Convert legacy dict-keyed truncated_drafts ({'T1': ...}) into normalized list entries."""
+    out: list[dict[str, Any]] = []
+    sec_by_heading = {norm_heading(s.get("heading") or ""): s["id"] for s in (sections or [])}
+    if isinstance(raw, dict):
+        items = [{"task_id": k, **(v if isinstance(v, dict) else {"content": str(v)})} for k, v in raw.items()]
+    elif isinstance(raw, list):
+        items = [x for x in raw if isinstance(x, dict)]
+    else:
+        return []
+    for it in items:
+        headings = list(it.get("headings") or it.get("sections") or [])
+        if isinstance(headings, str):
+            headings = [headings]
+        headings = [str(h) for h in headings if str(h).strip()]
+        sec_ids = [str(x) for x in (it.get("section_ids") or []) if str(x).strip()]
+        sid = str(it.get("section_id") or "").strip()
+        if not sid and sec_ids:
+            sid = sec_ids[0]
+        if not sid and headings and sec_by_heading:
+            for h in headings:
+                hit = sec_by_heading.get(norm_heading(h))
+                if hit:
+                    sid = hit
+                    break
+        if sid and sid not in sec_ids:
+            sec_ids.insert(0, sid)
+        out.append({
+            "id": str(it.get("id") or storage.new_id()),
+            "job_id": str(it.get("job_id") or ""),
+            "task_id": str(it.get("task_id") or ""),
+            "stage": str(it.get("stage") or "write"),
+            "section_id": sid,
+            "section_ids": sec_ids,
+            "headings": headings,
+            "heading": str(it.get("heading") or (headings[0] if headings else "")),
+            "content": str(it.get("content") or ""),
+            "ts": float(it.get("ts") or time.time()),
+        })
+    return out
+
+
+def normalize_pending_drafts(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for it in raw:
+        if not isinstance(it, dict):
+            continue
+        out.append({
+            **it,
+            "id": str(it.get("id") or storage.new_id()),
+            "ts": float(it.get("ts") or time.time()),
+        })
+    return out
+
+
+def append_truncated_draft(
+    pid: str,
+    *,
+    job_id: str = "",
+    task_id: str = "",
+    sections: list[dict[str, Any]] | None = None,
+    content: str = "",
+    stage: str = "write",
+) -> dict[str, Any]:
+    proj = _require_project(pid)
+    all_secs = storage.list_sections(pid)
+    meta = dict(proj.get("meta") or {})
+    existing = normalize_truncated_drafts(meta.get("truncated_drafts"), all_secs)
+    sec_list = list(sections or [])
+    entry = {
+        "id": storage.new_id(),
+        "job_id": str(job_id or ""),
+        "task_id": str(task_id or ""),
+        "stage": str(stage or "write"),
+        "section_id": str(sec_list[0]["id"]) if sec_list and sec_list[0].get("id") else "",
+        "section_ids": [str(s["id"]) for s in sec_list if s.get("id")],
+        "headings": [str(s.get("heading") or "") for s in sec_list if s.get("heading")],
+        "heading": str(sec_list[0].get("heading") or "") if sec_list else "",
+        "content": str(content or ""),
+        "ts": time.time(),
+    }
+    existing.append(entry)
+    storage.update_project_meta(pid, {"truncated_drafts": existing[-20:]})
+    return entry
+
+
+def _snapshot_sections_payload(existing: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
         {
             "id": s["id"],
             "level": s["level"],
@@ -215,26 +330,71 @@ def _backup_outline(pid: str, existing: list[dict[str, Any]], reason: str) -> No
         }
         for s in existing
     ]
+
+
+def _backup_outline(pid: str, existing: list[dict[str, Any]], reason: str) -> None:
+    if not existing:
+        return
+    proj = _require_project(pid)
+    meta = dict(proj.get("meta") or {})
+    snap = _snapshot_sections_payload(existing)
     for s in existing:
         if (s.get("content") or "").strip():
             storage.add_section_revision(s["id"], reason=reason)
+    stack = list(meta.get("outline_backups") or [])
+    legacy = meta.get("outline_backup")
+    if not stack and isinstance(legacy, dict) and legacy.get("sections"):
+        stack.append(legacy)
+    new_entry = {
+        "id": storage.new_id(),
+        "reason": reason,
+        "saved_at": time.time(),
+        "sections": snap,
+    }
+    # Deduplicate consecutive identical snapshots
+    if not stack or stack[-1].get("sections") != snap:
+        stack.append(new_entry)
+    stack = stack[-8:]
     storage.update_project_meta(pid, {
-        "outline_backup": {
-            "reason": reason,
-            "saved_at": time.time(),
-            "sections": snap,
-        }
+        "outline_backups": stack,
+        "outline_backup": stack[-1],
     })
 
 
 def restore_outline_backup(pid: str) -> list[dict[str, Any]]:
     proj = _require_project(pid)
-    meta = proj.get("meta") or {}
-    backup = meta.get("outline_backup")
-    if not isinstance(backup, dict) or not backup.get("sections"):
+    meta = dict(proj.get("meta") or {})
+    stack = list(meta.get("outline_backups") or [])
+    if not stack:
+        legacy = meta.get("outline_backup")
+        if isinstance(legacy, dict) and legacy.get("sections"):
+            stack = [legacy]
+    if not stack:
         raise ValueError("没有可恢复的大纲备份")
-    restored = storage.replace_sections(pid, backup["sections"])
-    storage.update_project_meta(pid, {"outline_backup": None, "review_stale": True})
+    target_backup = stack.pop()
+    current = storage.list_sections(pid)
+    # Protect any prose written after the backup before replacing sections
+    target_ids = {str(s.get("id") or "") for s in target_backup["sections"]}
+    orphans = list(meta.get("orphaned_sections") or [])
+    orphan_ids = {str(o.get("id") or "") for o in orphans}
+    for s in current:
+        if (s.get("content") or "").strip():
+            storage.add_section_revision(s["id"], reason="before_outline_undo")
+            if s["id"] not in target_ids and s["id"] not in orphan_ids:
+                orphans.append(_snapshot_sections_payload([s])[0])
+                orphan_ids.add(s["id"])
+    restored = storage.replace_sections(pid, target_backup["sections"])
+    updates: dict[str, Any] = {
+        "outline_backups": stack,
+        "outline_backup": stack[-1] if stack else None,
+        "orphaned_sections": orphans[-30:],
+        "review_stale": True,
+    }
+    storage.update_project_meta(pid, updates)
+    if proj.get("status") == "ready":
+        has_empty = any(consistency.count_chars(s.get("content") or "") < MIN_SECTION_CHARS for s in restored)
+        if has_empty:
+            storage.update_project(pid, {"status": "draft"})
     return restored
 
 
@@ -401,39 +561,71 @@ def apply_default_outline(pid: str, *, confirm: bool = False) -> list[dict[str, 
     return res
 
 
+def remap_text_between_ref_lists(
+    text: str,
+    old_selected_ids: list[str],
+    new_selected_ids: list[str],
+) -> str:
+    """Remap numeric citations in text when moving between two ordered selected-reference ID lists."""
+    if not text or old_selected_ids == new_selected_ids:
+        return text
+    new_pos = {rid: idx for idx, rid in enumerate(new_selected_ids, 1)}
+    mapping: dict[int, int] = {}
+    removed_markers: dict[int, str] = {}
+    for old_idx, rid in enumerate(old_selected_ids, 1):
+        if rid in new_pos:
+            mapping[old_idx] = new_pos[rid]
+        else:
+            removed_markers[old_idx] = f"[失效引用#{rid[:8]}]"
+    restore_tag_map = {rid[:8]: idx for idx, rid in enumerate(new_selected_ids, 1)}
+    return consistency.remap_citations(
+        text,
+        mapping,
+        removed_marker="[失效引用]",
+        removed_markers=removed_markers,
+        restore_tag_map=restore_tag_map,
+    )
+
+
 def sync_citations_after_ref_change(
     pid: str,
     old_selected_ids: list[str],
     new_selected_ids: list[str],
 ) -> dict[str, Any]:
-    """Keep prose citations pinned to the same reference object when refs are toggled/deleted/reordered."""
-    if old_selected_ids == new_selected_ids or not old_selected_ids:
+    """Keep prose citations pinned to the same reference object when refs are toggled/deleted/reordered.
+
+    Unchecked references leave a recoverable marker [失效引用#<id8>] so re-checking restores the
+    exact citation index instead of losing the link.
+    """
+    if old_selected_ids == new_selected_ids:
         return {"modified_sections": 0, "changed": False}
     new_pos = {rid: idx for idx, rid in enumerate(new_selected_ids, 1)}
     mapping: dict[int, int] = {}
-    changed = False
+    removed_markers: dict[int, str] = {}
     for old_idx, rid in enumerate(old_selected_ids, 1):
         if rid in new_pos:
             mapping[old_idx] = new_pos[rid]
-            if new_pos[rid] != old_idx:
-                changed = True
         else:
-            changed = True
-    if not changed:
-        return {"modified_sections": 0, "changed": False}
+            removed_markers[old_idx] = f"[失效引用#{rid[:8]}]"
+    restore_tag_map = {rid[:8]: idx for idx, rid in enumerate(new_selected_ids, 1)}
 
     modified = 0
     for s in storage.list_sections(pid):
         c0 = s.get("content") or ""
         if not c0:
             continue
-        c1 = consistency.remap_citations(c0, mapping, removed_marker="[失效引用]")
+        c1 = consistency.remap_citations(
+            c0,
+            mapping,
+            removed_marker="[失效引用]",
+            removed_markers=removed_markers,
+            restore_tag_map=restore_tag_map,
+        )
         if c1 != c0:
             storage.update_section(s["id"], {"content": c1}, snapshot_reason="ref_sync")
             modified += 1
-    if modified:
-        storage.update_project_meta(pid, {"review_stale": True})
-    return {"modified_sections": modified, "changed": True}
+    storage.update_project_meta(pid, {"review_stale": True})
+    return {"modified_sections": modified, "changed": modified > 0}
 
 
 # ------------------------------------------------------------------ Stage 2: Literature
@@ -463,7 +655,7 @@ def _parse_criteria_filters(keep_criteria: str, drop_criteria: str) -> dict[str,
     elif re.search(r"(仅|只|限定).{0,4}(英文|外文)", keep) and "中文" not in keep:
         flt["lang"] = "en"
 
-    if re.search(r"(仅|只|限定).{0,4}期刊", keep):
+    if re.search(r"(仅|只|限定).{0,4}期刊|中文期刊|英文期刊", keep):
         flt["include_kinds"].append("学术期刊")
 
     for kw, kind_lbl in [
@@ -474,6 +666,7 @@ def _parse_criteria_filters(keep_criteria: str, drop_criteria: str) -> dict[str,
         ("数据集", "数据集"),
         ("报纸", "报纸"),
         ("专利", "专利"),
+        ("报告", "报告"),
     ]:
         if re.search(rf"(排除|剔除|不要|不含|拒绝).{{0,6}}{kw}", drop) or re.search(rf"(排除|剔除|不要|不含).{{0,6}}{kw}", keep):
             flt["exclude_kinds"].append(kind_lbl)
@@ -484,7 +677,7 @@ def _parse_criteria_filters(keep_criteria: str, drop_criteria: str) -> dict[str,
 def _matches_criteria(ref: dict[str, Any], flt: dict[str, Any]) -> bool:
     if flt.get("year_from"):
         y_str = str(ref.get("year") or "")[:4]
-        if y_str.isdigit() and int(y_str) < int(flt["year_from"]):
+        if not y_str.isdigit() or int(y_str) < int(flt["year_from"]):
             return False
     if flt.get("lang") and str(ref.get("lang") or "") != flt["lang"]:
         return False
@@ -681,16 +874,16 @@ def merge_results(
                         target = scoped[0]
                 if not target:
                     ambiguous.append(heading)
-                    pending_drafts.append({"heading": heading, "reason": "ambiguous", "content": body, "ts": time.time()})
+                    pending_drafts.append({"id": storage.new_id(), "heading": heading, "reason": "ambiguous", "content": body, "ts": time.time()})
                     continue
             if not target:
                 unknown.append(heading)
-                pending_drafts.append({"heading": heading, "reason": "unknown", "content": body, "ts": time.time()})
+                pending_drafts.append({"id": storage.new_id(), "heading": heading, "reason": "unknown", "content": body, "ts": time.time()})
                 continue
             if allowed_set is not None and target["id"] not in allowed_set:
                 # Never overwrite a section outside the requested write scope!
                 rejected.append(heading)
-                pending_drafts.append({"heading": heading, "target_id": target["id"], "reason": "out_of_scope", "content": body, "ts": time.time()})
+                pending_drafts.append({"id": storage.new_id(), "heading": heading, "target_id": target["id"], "reason": "out_of_scope", "content": body, "ts": time.time()})
                 continue
             if consistency.count_chars(body) < 30:
                 continue
@@ -704,7 +897,7 @@ def merge_results(
 
     if pending_drafts:
         meta = dict(proj.get("meta") or {})
-        existing_pending = list(meta.get("pending_drafts") or [])
+        existing_pending = normalize_pending_drafts(meta.get("pending_drafts"))
         existing_pending.extend(pending_drafts)
         storage.update_project_meta(pid, {"pending_drafts": existing_pending[-20:]})
 
@@ -796,7 +989,7 @@ def renumber_citations(pid: str) -> dict[str, Any]:
             c0 = s.get("content") or ""
             c1 = consistency.remap_citations(c0, mapping)
             if c1 != c0:
-                storage.update_section(s["id"], {"content": c1})
+                storage.update_section(s["id"], {"content": c1}, snapshot_reason="auto_clean")
     ordered_ids = [selected[old - 1]["id"] for old in new_seq]
     ordered_ids += [r["id"] for r in all_refs if not r["selected"]]
     storage.reorder_references(pid, ordered_ids)
@@ -811,7 +1004,7 @@ def finalize_text(pid: str, auto_fix_terms: bool = True) -> dict[str, Any]:
         c0 = s.get("content") or ""
         c1 = consistency.strip_bad_citations(c0, ref_count)
         if c1 != c0:
-            storage.update_section(s["id"], {"content": c1})
+            storage.update_section(s["id"], {"content": c1}, snapshot_reason="auto_clean")
             stripped += 1
     renum = renumber_citations(pid)
     return {"term_fix": term, "bad_citation_sections": stripped, "renumber": renum}
@@ -819,7 +1012,7 @@ def finalize_text(pid: str, auto_fix_terms: bool = True) -> dict[str, Any]:
 
 def apply_edit(pid: str, sections_map: dict[str, str], abstract: dict[str, Any] | None,
                auto_fix_terms: bool = True) -> dict[str, Any]:
-    _require_project(pid)
+    proj = _require_project(pid)
     sections = storage.list_sections(pid)
     updated, unknown = [], []
     for heading, body in (sections_map or {}).items():
@@ -838,7 +1031,15 @@ def apply_edit(pid: str, sections_map: dict[str, str], abstract: dict[str, Any] 
         storage.update_project_meta(pid, {"abstract": AbstractBundle.model_validate(abstract).model_dump()})
     fin = finalize_text(pid, auto_fix_terms)
     storage.update_project_meta(pid, {"edited_at": time.time()})
-    storage.update_project(pid, {"status": "ready"})
+    latest_proj = _require_project(pid)
+    latest_meta = latest_proj.get("meta") or {}
+    latest_secs = storage.list_sections(pid)
+    total_chars = sum(consistency.count_chars(s.get("content") or "") for s in latest_secs)
+    has_pending_revs = bool(latest_meta.get("pending_revisions"))
+    has_abs = bool(str((latest_meta.get("abstract") or {}).get("abstract_zh") or "").strip())
+    need_abs = str(proj.get("doc_type") or "") == "毕业初稿"
+    if total_chars >= 30 and not has_pending_revs and (has_abs or not need_abs):
+        storage.update_project(pid, {"status": "ready"})
     return {"updated": updated, "unknown": unknown, **fin}
 
 
@@ -905,7 +1106,8 @@ def pipeline_manifest(pid: str) -> dict[str, Any]:
         "status": proj.get("status"),
         "min_refs": min_refs,
         "review_stale": review_stale,
-        "has_outline_backup": bool((meta.get("outline_backup") or {}).get("sections")),
+        "has_outline_backup": bool(meta.get("outline_backups") or (meta.get("outline_backup") or {}).get("sections")),
+        "outline_backup_count": len(meta.get("outline_backups") or ([meta["outline_backup"]] if (meta.get("outline_backup") or {}).get("sections") else [])),
         "orphaned_count": len(meta.get("orphaned_sections") or []),
         "stages": stages,
         "stats": {

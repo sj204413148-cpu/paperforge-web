@@ -21,9 +21,9 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 if [ -f ".env.web" ]; then
-    docker compose --env-file .env.web exec -T postgres pg_dump -U "$PG_USER" "$PG_DB" > "$TMP_SQL"
+    docker compose --env-file .env.web exec -T postgres sh -c 'pg_dump -U "${POSTGRES_USER:-paperforge}" "${POSTGRES_DB:-paperforge}"' > "$TMP_SQL"
 else
-    docker compose exec -T postgres pg_dump -U "$PG_USER" "$PG_DB" > "$TMP_SQL"
+    docker compose exec -T postgres sh -c 'pg_dump -U "${POSTGRES_USER:-paperforge}" "${POSTGRES_DB:-paperforge}"' > "$TMP_SQL"
 fi
 
 if [ ! -s "$TMP_SQL" ]; then

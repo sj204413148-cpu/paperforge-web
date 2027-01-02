@@ -116,7 +116,7 @@ def test_p0_05_ref_toggle_keeps_citation_pointing_to_same_paper():
     sel_refs = storage.list_references(pid, selected_only=True)
     assert sel_refs[0]["title"] == "文献乙"
     assert "乙的观点见[1]" in body
-    assert "[失效引用]" in body
+    assert "[失效引用" in body
     q = orchestrator.quality_check(pid)
     assert any("失效引用" in i["detail"] for i in q["issues"])
 

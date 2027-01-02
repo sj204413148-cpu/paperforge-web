@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>文枢 · 多智能体协同科研写作工作台</title>
-  <link rel="stylesheet" href="/css/app.css?v=2.6.0" />
+  <link rel="stylesheet" href="/css/app.css?v=2.6.1" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -17,7 +17,7 @@
     <div class="brand">
       <div class="logo">枢</div>
       <div>
-        <div class="brand-title">文枢 <span class="ver">v2.6</span></div>
+        <div class="brand-title">文枢 <span class="ver">v2.6.1</span></div>
         <div class="brand-sub">多智能体协同科研写作工作台</div>
       </div>
     </div>
@@ -838,7 +838,8 @@
                 <select id="expTemplate"></select>
               </div>
               <button id="btnExportDocx" class="btn btn-primary">📄 导出并下载 Word (.docx)</button>
-              <button id="btnExportMd" class="btn btn-ghost">📝 导出并下载 Markdown (.md)</button>
+              <button id="btnExportMd" class="btn btn-ghost">📝 导出 Markdown（内嵌图）</button>
+              <button id="btnExportMdZip" class="btn btn-ghost" type="button">📦 导出图文包 (.zip)</button>
             </div>
             <div id="exportResult" class="muted" style="margin-top:10px;font-size:13px"></div>
             <div id="deliveryChecklistBox" class="checklist-grid hidden"></div>
@@ -1401,7 +1402,8 @@
       <div class="form-grid">
         <div class="field span-2"><label>1. 论文题目 *</label><input id="qsTitle" type="text" placeholder="输入你的研究题目" /></div>
         <div class="field"><label>2. 文种</label><select id="qsDocType"></select></div>
-        <div class="field"><label>3. 学校/排版模板</label><select id="qsTemplate"></select></div>
+        <div class="field"><label>目标字数</label><input id="qsWords" type="number" min="500" max="100000" step="500" value="10000" /></div>
+        <div class="field span-2"><label>3. 学校/排版模板</label><select id="qsTemplate"></select></div>
         <div class="field span-2"><label>研究背景或要点（可选，自动生成大纲）</label><textarea id="qsMaterial" rows="4" placeholder="简述研究对象、方法与预期目标…"></textarea></div>
       </div>
       <div class="modal-foot">
@@ -1422,6 +1424,7 @@
       <div id="polishDiffBody" class="diff-box"></div>
       <div class="modal-foot">
         <button class="btn btn-ghost" data-close="modalPolishDiff">放弃</button>
+        <button id="btnPolishCopy" class="btn btn-ghost" type="button">📋 仅复制建议</button>
         <button id="btnPolishRetry" class="btn btn-ghost" type="button">🔁 重新生成</button>
         <button id="btnPolishAccept" class="btn btn-primary" type="button">✅ 采纳替换</button>
       </div>
@@ -1431,8 +1434,8 @@
   <div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
 
   <div id="toast" class="toast"></div>
-  <script src="/js/utils.js?v=2.6.0"></script>
-  <script src="/js/app.js?v=2.6.0"></script>
-  <script src="/js/motion.js?v=2.6.0"></script>
+  <script src="/js/utils.js?v=2.6.1"></script>
+  <script type="module" src="/js/app.js?v=2.6.1"></script>
+  <script src="/js/motion.js?v=2.6.1"></script>
 </body>
 </html>
