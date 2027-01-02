@@ -336,14 +336,14 @@ async def test_ed2a2d0_zero_credit_edit_and_llm_test_blocked(monkeypatch, tmp_pa
 
     _setup_web_env(monkeypatch, tmp_path)
     zero_user = storage.create_user("zero@example.com", "zero", crypto.hash_password("Pass12345!"), initial_credits=0)
-    rich_user = storage.create_user("rich@example.com", "rich", crypto.hash_password("Pass12345!"), initial_credits=100)
+    storage.create_user("rich@example.com", "rich", crypto.hash_password("Pass12345!"), initial_credits=100)
     proj = storage.create_project({"title": "零积分绕过校验测试", "words": 2000}, user_id=zero_user["id"])
 
     # P0-1: 0-credit user running stages=["edit"] on platform mode must be blocked
     with pytest.raises(billing.InsufficientCreditsError):
         await runner.start_job(proj["id"], ["edit"], {}, user_id=zero_user["id"])
 
-    # P0-2: 0-credit non-admin user calling /api/v1/me/llm-test (use_byok=False) -> 402
+    # P0-2: Non-admin users (0-credit or funded) calling /api/v1/me/llm-test (use_byok=False) -> 403
     async def fake_test_conn(self, model=None):
         return {
             "ok": True, "model": model or "deepseek-chat", "latency_ms": 12, "reply": "OK",
@@ -355,15 +355,19 @@ async def test_ed2a2d0_zero_credit_edit_and_llm_test_blocked(monkeypatch, tmp_pa
     r_login0 = c_zero.post("/api/v1/auth/login", json={"email": "zero@example.com", "password": "Pass12345!"})
     assert r_login0.status_code == 200
     r_block = c_zero.post("/api/v1/me/llm-test", json={"use_byok": False})
-    assert r_block.status_code == 402
+    assert r_block.status_code == 403
 
-    # Funded user succeeds and is charged atomically
     c_rich = TestClient(app)
     assert c_rich.post("/api/v1/auth/login", json={"email": "rich@example.com", "password": "Pass12345!"}).status_code == 200
-    r_ok = c_rich.post("/api/v1/me/llm-test", json={"use_byok": False})
+    r_block_rich = c_rich.post("/api/v1/me/llm-test", json={"use_byok": False})
+    assert r_block_rich.status_code == 403
+
+    # Admin can test platform engine connectivity
+    storage.create_user("adm@example.com", "admin", crypto.hash_password("Pass12345!"), role="admin", initial_credits=100)
+    c_adm = TestClient(app)
+    assert c_adm.post("/api/v1/auth/login", json={"email": "adm@example.com", "password": "Pass12345!"}).status_code == 200
+    r_ok = c_adm.post("/api/v1/me/llm-test", json={"use_byok": False})
     assert r_ok.status_code == 200
-    assert storage.get_user_by_id(rich_user["id"])["credit_balance"] < 100
-    assert storage.summarize_user_usage(rich_user["id"])["calls"] == 1
 
 
 def test_ed2a2d0_client_ip_anti_spoofing(monkeypatch):

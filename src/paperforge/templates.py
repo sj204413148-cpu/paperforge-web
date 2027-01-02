@@ -155,6 +155,7 @@ BUILTIN_TEMPLATES: dict[str, dict[str, Any]] = {
     },
 }
 
+HIDDEN_BUILTIN_ALIASES: set[str] = {"贵州师范大学本科"}
 _SAFE_NAME = re.compile(r"^[\w\u4e00-\u9fff()（）\- ]{1,40}$")
 _NUMERIC_KEYS = {k for k, v in BASE_TEMPLATE.items() if isinstance(v, (int, float))}
 _FONT_KEYS = {"title_font", "body_font", "en_font"}
@@ -214,10 +215,11 @@ def load_templates(user_id: str = "local") -> dict[str, dict[str, Any]]:
     return out
 
 
-def list_templates(user_id: str = "local") -> list[dict[str, Any]]:
+def list_templates(user_id: str = "local", *, include_hidden: bool = False) -> list[dict[str, Any]]:
     return [
         {"name": k, "description": v.get("description", ""), "builtin": bool(v.get("builtin"))}
         for k, v in load_templates(user_id=user_id).items()
+        if include_hidden or k not in HIDDEN_BUILTIN_ALIASES
     ]
 
 

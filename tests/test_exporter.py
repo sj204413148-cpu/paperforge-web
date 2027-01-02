@@ -102,14 +102,18 @@ def test_gznu_builtin_templates_available_in_local_and_web(monkeypatch):
         "贵州师范大学本科（人文社科/艺体类）",
         "贵州师范大学开题报告（表格标准版）",
         "贵州师范大学文献综述 / 设计方案报告",
-        "贵州师范大学本科",
     }
     local_names = {t["name"] for t in templates.list_templates()}
     assert expected.issubset(local_names)
+    assert "贵州师范大学本科" not in local_names
+    alias_tpl = templates.get_template("贵州师范大学本科")
+    assert alias_tpl["heading_style"] == "numeric"
+    assert alias_tpl["cover_style"] == "gznu_thesis"
 
     monkeypatch.setenv("DEPLOY_MODE", "web")
     web_names = {t["name"] for t in templates.list_templates(user_id="u_test")}
     assert expected.issubset(web_names)
+    assert "贵州师范大学本科" not in web_names
 
 
 def test_gznu_thesis_docx_and_compliance_checks(tmp_path):

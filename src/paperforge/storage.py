@@ -49,7 +49,7 @@ _SECTION_MUTABLE = {
     "heading", "level", "target_words", "intent", "content", "status", "idx",
 }
 _JOB_MUTABLE = {
-    "status", "error", "cancel_requested", "finished_at", "billing_mode", "worker_id", "heartbeat_at",
+    "status", "error", "cancel_requested", "finished_at", "billing_mode", "worker_id", "heartbeat_at", "options",
 }
 _JOB_EVENT_LOCK = threading.Lock()
 
@@ -140,6 +140,8 @@ def _auto_upgrade_legacy_sqlite(eng: Engine) -> None:
         cols = {c["name"] for c in insp.get_columns("user_llm_configs")}
         if "api_format" not in cols:
             alter_stmts.append("ALTER TABLE user_llm_configs ADD COLUMN api_format TEXT NOT NULL DEFAULT 'auto'")
+        if "stage_configs" not in cols:
+            alter_stmts.append("ALTER TABLE user_llm_configs ADD COLUMN stage_configs TEXT NOT NULL DEFAULT '{}'")
     if alter_stmts:
         with eng.begin() as conn:
             for stmt in alter_stmts:
@@ -176,9 +178,15 @@ def _decode_job(row: Any | None) -> dict[str, Any] | None:
         return None
     d = dict(row._mapping if hasattr(row, "_mapping") else row)
     d["stages"] = _loads(d.get("stages"), [])
-    d["options"] = _loads(d.get("options"), {})
-    d["cancel_requested"] = bool(d.get("cancel_requested"))
-    d["job_id"] = d["id"]
+    opts = _loads(d.get("options"), {})
+    if not isinstance(opts, dict):
+        opts = {}
+    s = opts.get("_result_summary") if isinstance(opts.get("_result_summary"), dict) else {}
+    d.update({
+        "options": opts, "partial": bool(s.get("partial")),
+        "summary_message": str(s.get("message") or ""), "credits_used": int(s.get("credits_used") or 0),
+        "balance_after": s.get("balance_after"), "cancel_requested": bool(d.get("cancel_requested")), "job_id": d["id"],
+    })
     return d
 
 
@@ -750,26 +758,35 @@ def record_usage(
         )
 
 
-def summarize_usage(pid: str) -> dict[str, Any]:
+def summarize_usage(pid: str, *, mask_platform_alias: str | None = None) -> dict[str, Any]:
     with get_engine().connect() as conn:
         rows = conn.execute(
             select(
-                token_usage.c.stage,
-                token_usage.c.model,
+                token_usage.c.stage, token_usage.c.model, token_usage.c.billing_mode,
                 func.sum(token_usage.c.prompt_tokens).label("prompt_tokens"),
                 func.sum(token_usage.c.completion_tokens).label("completion_tokens"),
                 func.sum(token_usage.c.total_tokens).label("total_tokens"),
                 func.count().label("calls"),
-            )
-            .where(token_usage.c.project_id == pid)
-            .group_by(token_usage.c.stage, token_usage.c.model)
+            ).where(token_usage.c.project_id == pid)
+            .group_by(token_usage.c.stage, token_usage.c.model, token_usage.c.billing_mode)
         ).fetchall()
-    by_stage = [dict(r._mapping) for r in rows]
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in rows:
+        d = dict(r._mapping)
+        bm = str(d.pop("billing_mode", "") or "")
+        m = mask_platform_alias if (mask_platform_alias and bm == "platform") else str(d.get("model") or "")
+        d["model"] = m
+        key = (str(d.get("stage") or ""), m)
+        if key not in merged:
+            merged[key] = {"stage": key[0], "model": m, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "calls": 0}
+        for f in ("prompt_tokens", "completion_tokens", "total_tokens", "calls"):
+            merged[key][f] += int(d.get(f) or 0)
+    by_stage = list(merged.values())
     return {
-        "prompt_tokens": sum(int(x["prompt_tokens"] or 0) for x in by_stage),
-        "completion_tokens": sum(int(x["completion_tokens"] or 0) for x in by_stage),
-        "total_tokens": sum(int(x["total_tokens"] or 0) for x in by_stage),
-        "calls": sum(int(x["calls"] or 0) for x in by_stage),
+        "prompt_tokens": sum(x["prompt_tokens"] for x in by_stage),
+        "completion_tokens": sum(x["completion_tokens"] for x in by_stage),
+        "total_tokens": sum(x["total_tokens"] for x in by_stage),
+        "calls": sum(x["calls"] for x in by_stage),
         "breakdown": by_stage,
     }
 
@@ -860,6 +877,8 @@ def update_job(job_id: str, **patch: Any) -> dict[str, Any] | None:
             continue
         if k == "cancel_requested":
             v = int(bool(v))
+        elif k == "options" and not isinstance(v, str):
+            v = json.dumps(v or {}, ensure_ascii=False)
         clean[k] = v
     if not clean:
         return get_job(job_id)
@@ -1059,42 +1078,13 @@ def count_job_events(job_id: str) -> int:
 
 # Re-export multi-tenant user, auth, billing, redemption code, and admin helpers
 from .storage_users import (  # noqa: E402,F401,F403
-    _decode_user,
-    _gen_redeem_code,
-    adjust_user_credits,
-    cleanup_expired_records,
-    consume_refresh_token,
-    create_api_token,
-    create_email_verification,
-    create_redemption_codes,
-    create_refresh_token,
-    create_user,
-    delete_user_template,
-    get_api_token_by_hash,
-    get_refresh_token_by_hash,
-    get_system_setting,
-    get_system_settings,
-    get_user_by_email,
-    get_user_by_id,
-    get_user_llm_config,
-    get_user_template,
-    list_api_tokens,
-    list_credit_ledger,
-    list_redemption_codes,
-    list_user_stats,
-    list_user_templates,
-    list_users,
-    promote_user_admin,
-    redeem_code_atomic,
-    revoke_api_token,
-    revoke_refresh_token,
-    revoke_user_refresh_tokens,
-    set_user_active,
-    sum_job_credits,
-    touch_api_token,
-    update_user_password,
-    upsert_system_settings,
-    upsert_user_llm_config,
-    upsert_user_template,
-    verify_and_consume_email_code,
+    _decode_user, _gen_redeem_code, adjust_user_credits, cleanup_expired_records,
+    consume_refresh_token, create_api_token, create_email_verification, create_redemption_codes,
+    create_refresh_token, create_user, delete_user_template, get_api_token_by_hash,
+    get_refresh_token_by_hash, get_system_setting, get_system_settings, get_user_by_email,
+    get_user_by_id, get_user_llm_config, get_user_template, list_api_tokens, list_credit_ledger,
+    list_redemption_codes, list_user_stats, list_user_templates, list_users, promote_user_admin,
+    redeem_code_atomic, revoke_api_token, revoke_refresh_token, revoke_user_refresh_tokens,
+    set_user_active, sum_job_credits, touch_api_token, update_user_password,
+    upsert_system_settings, upsert_user_llm_config, upsert_user_template, verify_and_consume_email_code,
 )

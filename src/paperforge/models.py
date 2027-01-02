@@ -204,6 +204,7 @@ class LLMTestPayload(BaseModel):
     api_key: str = Field(default="", max_length=300)
     llm_model: str = Field(default="deepseek-chat", max_length=120)
     api_format: str = Field(default="auto", max_length=32)
+    stage: str = Field(default="", max_length=24)
 
 
 class RegisterPayload(BaseModel):
@@ -218,6 +219,14 @@ class LoginPayload(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class StageLLMConfigItem(BaseModel):
+    base_url: str = Field(default="", max_length=300)
+    api_key: str = Field(default="", max_length=300)
+    clear_api_key: bool = Field(default=False)
+    model: str = Field(default="", max_length=120)
+    api_format: str = Field(default="", max_length=32)
+
+
 class UserLLMConfigPayload(BaseModel):
     use_byok: bool = Field(default=False)
     base_url: str = Field(default="", max_length=300)
@@ -226,6 +235,7 @@ class UserLLMConfigPayload(BaseModel):
     llm_model: str = Field(default="deepseek-chat", max_length=120)
     api_format: str = Field(default="auto", max_length=32)
     stage_models: dict[str, str] = Field(default_factory=dict)
+    stage_configs: dict[str, StageLLMConfigItem] = Field(default_factory=dict)
 
 
 class ApiTokenCreatePayload(BaseModel):
@@ -243,6 +253,28 @@ class AdminSettingsUpdatePayload(BaseModel):
     min_start_credits: int | None = Field(default=None, ge=0, le=10000000)
     allow_signup: bool | None = None
     require_email_verification: bool | None = None
+    llm_run_rate_limit_per_hour: int | None = Field(default=None, ge=1, le=200)
+
+
+class AdminPlatformLLMUpdatePayload(BaseModel):
+    alias: str | None = Field(default=None, max_length=40)
+    base_url: str | None = Field(default=None, max_length=300)
+    api_key: str = Field(default="", max_length=300)
+    clear_api_key: bool = Field(default=False)
+    llm_model: str | None = Field(default=None, max_length=120)
+    api_format: str | None = Field(default=None, max_length=32)
+    llm_timeout: int | None = Field(default=None, ge=10, le=600)
+    llm_max_concurrency: int | None = Field(default=None, ge=1, le=10)
+    stage_configs: dict[str, StageLLMConfigItem] = Field(default_factory=dict)
+    model_pricing: dict[str, dict[str, float]] | None = None
+
+
+class AdminPlatformLLMTestPayload(BaseModel):
+    stage: str = Field(default="", max_length=24)
+    base_url: str = Field(default="", max_length=300)
+    api_key: str = Field(default="", max_length=300)
+    llm_model: str = Field(default="", max_length=120)
+    api_format: str = Field(default="", max_length=32)
 
 
 class SectionPolishPayload(BaseModel):
@@ -254,7 +286,10 @@ class SectionPolishPayload(BaseModel):
 
 
 class SectionContinuePayload(BaseModel):
-    draft_text: str = Field(default="", max_length=20000)
+    draft_text: str = Field(default="", max_length=30000)
+    draft_id: str | None = Field(default=None, max_length=64)
+    section_ids: list[str] | None = Field(default=None)
+    apply: bool = Field(default=False)
 
 
 class RedeemCodeCreatePayload(BaseModel):

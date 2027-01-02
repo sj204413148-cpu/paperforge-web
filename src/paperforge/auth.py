@@ -4,12 +4,13 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import jwt
 from fastapi import Depends, HTTPException, Request, Response
 
 from . import storage
-from .config import get_app_secret_key, get_cookie_secure, is_web_mode
+from .config import get_app_secret_key, get_cookie_secure, get_cors_origins, is_web_mode
 from .crypto import generate_token, sha256_hex
 
 ACCESS_COOKIE = "pf_access_token"
@@ -29,6 +30,7 @@ class AuthUser:
     credit_balance: int
     is_active: bool = True
     token_version: int = 1
+    auth_via: str = "session"
 
     def to_public(self) -> dict[str, Any]:
         return {
@@ -47,10 +49,11 @@ LOCAL_USER = AuthUser(
     role="admin",
     credit_balance=999999999,
     is_active=True,
+    auth_via="local",
 )
 
 
-def _user_from_row(row: dict[str, Any]) -> AuthUser:
+def _user_from_row(row: dict[str, Any], *, auth_via: str = "session") -> AuthUser:
     return AuthUser(
         id=str(row["id"]),
         email=str(row["email"]),
@@ -59,6 +62,7 @@ def _user_from_row(row: dict[str, Any]) -> AuthUser:
         credit_balance=int(row.get("credit_balance") or 0),
         is_active=bool(row.get("is_active", True)),
         token_version=int(row.get("token_version") or 1),
+        auth_via=auth_via,
     )
 
 
@@ -153,7 +157,7 @@ def _resolve_pat(raw_token: str) -> AuthUser:
         storage.touch_api_token(str(rec["id"]))
     except Exception:
         pass
-    return _user_from_row(user_row)
+    return _user_from_row(user_row, auth_via="pat")
 
 
 async def get_current_user(request: Request) -> AuthUser:
@@ -162,12 +166,15 @@ async def get_current_user(request: Request) -> AuthUser:
 
     auth_header = request.headers.get("Authorization") or ""
     token = ""
+    auth_via = "cookie"
     if auth_header.lower().startswith("bearer "):
         token = auth_header[7:].strip()
+        auth_via = "bearer"
         if token.startswith(PAT_PREFIX):
             return _resolve_pat(token)
     if not token:
         token = request.cookies.get(ACCESS_COOKIE) or ""
+        auth_via = "cookie"
     if not token:
         raise HTTPException(401, "请先登录")
 
@@ -177,7 +184,63 @@ async def get_current_user(request: Request) -> AuthUser:
         raise HTTPException(401, "账户不存在或已被禁用")
     if int(claims.get("tv") or 0) != int(user_row.get("token_version") or 1):
         raise HTTPException(401, "登录凭证已失效，请重新登录")
-    return _user_from_row(user_row)
+    return _user_from_row(user_row, auth_via=auth_via)
+
+
+def _normalize_origin(raw: str) -> str:
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    if val.lower() == "null":
+        return "null"
+    parsed = urlparse(val)
+    if not parsed.scheme or not parsed.hostname:
+        return ""
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname.lower()
+    port = parsed.port
+    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+def guard_llm_invocation(
+    request: Request,
+    user: AuthUser,
+    *,
+    billing_mode: str,
+    allow_pat_byok: bool = True,
+) -> None:
+    """Block PAT direct access to platform models and reject cross-site third-party callers."""
+    if not is_web_mode():
+        return
+    if user.auth_via == "pat" and (billing_mode == "platform" or not allow_pat_byok):
+        raise HTTPException(403, "外部 API 令牌仅限外部协作（Mode B）或自有 BYOK 接口，禁止直接调用平台内置模型")
+
+    cors_allowed = {_normalize_origin(o) for o in get_cors_origins() if o}
+    cors_allowed.discard("")
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc or "").split(",")[0].strip()
+    req_origin = _normalize_origin(f"{proto}://{host}") if host else ""
+    allowed = set(cors_allowed)
+    if req_origin:
+        allowed.add(req_origin)
+
+    origin_hdr = request.headers.get("origin") or ""
+    origin_norm = _normalize_origin(origin_hdr)
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in ("same-origin", "same-site", "none"):
+        if not origin_norm or origin_norm not in cors_allowed:
+            raise HTTPException(403, "拒绝跨站第三方来源调用模型接口")
+    if origin_hdr:
+        if origin_norm == "null" or not origin_norm or origin_norm not in allowed:
+            raise HTTPException(403, "拒绝未授权第三方站点调用模型接口")
+    else:
+        ref_hdr = request.headers.get("referer") or ""
+        if ref_hdr:
+            ref_origin = _normalize_origin(ref_hdr)
+            if ref_origin and ref_origin not in allowed:
+                raise HTTPException(403, "拒绝未授权第三方站点调用模型接口")
 
 
 def has_valid_session(request: Request) -> bool:

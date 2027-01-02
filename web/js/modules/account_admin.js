@@ -2,7 +2,7 @@
 export function createAccountAdminModule(ctx) {
   const {
     S, $, $$, esc, U, api, toast, openModal, closeModal, isWeb, fillSelect,
-    uiConfirm, uiPrompt, loadConfig, refreshMe, loadMeta, copyText
+    uiConfirm, uiPrompt, loadConfig, getLlmConfigSig, refreshMe, loadMeta, copyText
   } = ctx;
 
   const PROVIDER_PRESETS = {
@@ -13,7 +13,123 @@ export function createAccountAdminModule(ctx) {
     openai: { label: 'OpenAI', url: 'https://api.openai.com/v1', model: 'gpt-4.1', format: 'responses' },
     ollama: { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b', format: 'auto' },
   };
+  const STAGE_META = [
+    { key: 'plan', modelId: '#cfgMPlan' },
+    { key: 'literature', modelId: '#cfgMLit' },
+    { key: 'write', modelId: '#cfgMWrite' },
+    { key: 'review', modelId: '#cfgMReview' },
+    { key: 'edit', modelId: '#cfgMEdit' },
+  ];
   let _providerBound = false;
+  const _stageSavedKeys = {};
+
+  function syncStageCardBadge(stage) {
+    const meta = STAGE_META.find((m) => m.key === stage);
+    if (!meta) return;
+    const badge = $(`#cfgStageBadge_${stage}`);
+    if (!badge) return;
+    const url = ($(`#cfgStageUrl_${stage}`)?.value || '').trim();
+    const typedKey = ($(`#cfgStageKey_${stage}`)?.value || '').trim();
+    const cleared = !!$(`#cfgStageClearKey_${stage}`)?.checked;
+    const hasKey = !!typedKey || (!cleared && !!_stageSavedKeys[stage]);
+    const fmt = ($(`#cfgStageFmt_${stage}`)?.value || '').trim();
+    const model = ($(meta.modelId)?.value || '').trim();
+    if (url || hasKey || fmt) {
+      badge.className = 'pill pill-ok stage-cfg-badge';
+      badge.textContent = hasKey ? '独立通道 · 已配密钥' : '独立通道';
+    } else if (model) {
+      badge.className = 'pill pill-warn stage-cfg-badge';
+      badge.textContent = '仅改模型';
+    } else {
+      badge.className = 'pill pill-muted stage-cfg-badge';
+      badge.textContent = '继承主通道';
+    }
+  }
+
+  function populateStageConfigs(stageConfigs, stageModels) {
+    const scMap = stageConfigs || {};
+    const smMap = stageModels || {};
+    let anyEndpoint = false;
+    STAGE_META.forEach(({ key, modelId }) => {
+      const item = scMap[key] || {};
+      const modelVal = item.model || smMap[key] || '';
+      const urlVal = item.base_url || '';
+      const fmtVal = item.api_format || '';
+      const hasKey = !!item.has_api_key;
+      _stageSavedKeys[key] = hasKey;
+      if ($(modelId)) $(modelId).value = modelVal;
+      if ($(`#cfgStageUrl_${key}`)) $(`#cfgStageUrl_${key}`).value = urlVal;
+      if ($(`#cfgStageKey_${key}`)) {
+        $(`#cfgStageKey_${key}`).value = '';
+        $(`#cfgStageKey_${key}`).placeholder = hasKey
+          ? '已保存独立密钥（留空保留）'
+          : '留空继承同源主密钥或保留已存密钥';
+      }
+      if ($(`#cfgStageFmt_${key}`)) $(`#cfgStageFmt_${key}`).value = fmtVal;
+      if ($(`#cfgStageClearKey_${key}`)) $(`#cfgStageClearKey_${key}`).checked = false;
+      if ($(`#cfgStageProv_${key}`)) $(`#cfgStageProv_${key}`).value = '';
+      if ($(`#cfgStageTestRes_${key}`)) $(`#cfgStageTestRes_${key}`).textContent = '';
+      const hasOwn = !!(urlVal || hasKey || fmtVal);
+      if ($(`#cfgStageFold_${key}`)) $(`#cfgStageFold_${key}`).open = hasOwn;
+      if (hasOwn) anyEndpoint = true;
+      syncStageCardBadge(key);
+    });
+    return anyEndpoint;
+  }
+
+  function collectStagePayloads() {
+    const stageModels = {};
+    const stageConfigs = {};
+    STAGE_META.forEach(({ key, modelId }) => {
+      const model = ($(modelId)?.value || '').trim();
+      stageModels[key] = model;
+      stageConfigs[key] = {
+        base_url: ($(`#cfgStageUrl_${key}`)?.value || '').trim(),
+        api_key: ($(`#cfgStageKey_${key}`)?.value || '').trim(),
+        clear_api_key: !!$(`#cfgStageClearKey_${key}`)?.checked,
+        model,
+        api_format: ($(`#cfgStageFmt_${key}`)?.value || '').trim(),
+      };
+    });
+    return { stageModels, stageConfigs };
+  }
+
+  async function testStageConnection(stage, btn) {
+    const meta = STAGE_META.find((m) => m.key === stage);
+    const out = $(`#cfgStageTestRes_${stage}`);
+    const fold = $(`#cfgStageFold_${stage}`);
+    if (fold && !fold.open) fold.open = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '测…';
+    }
+    if (out) out.textContent = '探测中…';
+    try {
+      const res = await api('/api/v1/me/llm-test', {
+        method: 'POST',
+        body: {
+          stage,
+          use_byok: isWeb() ? $('#cfgUseByok').checked : true,
+          base_url: ($(`#cfgStageUrl_${stage}`)?.value || '').trim(),
+          api_key: ($(`#cfgStageKey_${stage}`)?.value || '').trim(),
+          llm_model: ($(meta?.modelId)?.value || '').trim(),
+          api_format: ($(`#cfgStageFmt_${stage}`)?.value || '').trim(),
+        },
+      });
+      const fmtLabel = res.api_format === 'responses' ? 'Responses · ' : (res.api_format === 'chat_completions' ? 'Chat · ' : '');
+      const feeNote = (isWeb() && res.credits_charged > 0) ? ` · 扣 ${res.credits_charged} 积分` : '';
+      if (out) out.textContent = `✓ 已连通（${fmtLabel}${res.model} · ${res.latency_ms}ms${feeNote}）`;
+      toast(`阶段 ${stage} 连通测试通过`);
+    } catch (err) {
+      if (out) out.textContent = `未连通：${err.message}`;
+      toast(`阶段 ${stage}：${err.message}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '测试';
+      }
+    }
+  }
 
   function normalizeUiApiFormat(val) {
     const s = String(val || '').trim().toLowerCase();
@@ -65,9 +181,26 @@ export function createAccountAdminModule(ctx) {
     });
   }
 
+  function syncTestButtonsForMode() {
+    const blocked = isWeb() && !$('#cfgUseByok')?.checked && S.user?.role !== 'admin';
+    const testBtn = $('#btnTestLlm');
+    if (testBtn) {
+      testBtn.disabled = blocked;
+      testBtn.title = blocked ? '开启 BYOK 并填写自有接口后可测试连通性' : '测试连接';
+    }
+    $$('button[data-test-stage]').forEach((b) => { b.disabled = blocked; });
+    const out = $('#llmTestResult');
+    if (blocked && out && !out.textContent.trim()) {
+      out.textContent = '开启 BYOK 后可测试自有接口连通性';
+    } else if (!blocked && out && out.textContent === '开启 BYOK 后可测试自有接口连通性') {
+      out.textContent = '';
+    }
+  }
+
   function bindProviderControls() {
     if (_providerBound) return;
     _providerBound = true;
+    $('#cfgUseByok')?.addEventListener('change', () => syncTestButtonsForMode());
     const presetModels = new Set(Object.values(PROVIDER_PRESETS).map((p) => p.model));
     $$('#cfgProviderBar .provider-chip').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -108,6 +241,30 @@ export function createAccountAdminModule(ctx) {
       if (testBtn && !testBtn.disabled) testBtn.textContent = '测试连接';
       syncSettingsStatusBanner(!!(S.config?.has_api_key || S.llmConfig?.has_api_key), false);
     });
+    STAGE_META.forEach(({ key, modelId }) => {
+      $(`#cfgStageProv_${key}`)?.addEventListener('change', (e) => {
+        const preset = PROVIDER_PRESETS[e.target.value];
+        if (!preset) return;
+        if ($(`#cfgStageUrl_${key}`)) $(`#cfgStageUrl_${key}`).value = preset.url;
+        if ($(`#cfgStageFmt_${key}`)) $(`#cfgStageFmt_${key}`).value = preset.format || 'auto';
+        const modelEl = $(modelId);
+        if (modelEl && !modelEl.value.trim()) modelEl.value = preset.model;
+        if ($(`#cfgStageTestRes_${key}`)) $(`#cfgStageTestRes_${key}`).textContent = '';
+        syncStageCardBadge(key);
+      });
+      [modelId, `#cfgStageUrl_${key}`, `#cfgStageKey_${key}`, `#cfgStageFmt_${key}`, `#cfgStageClearKey_${key}`].forEach((sel) => {
+        const el = $(sel);
+        if (!el) return;
+        const ev = el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input';
+        el.addEventListener(ev, () => {
+          if ($(`#cfgStageTestRes_${key}`)) $(`#cfgStageTestRes_${key}`).textContent = '';
+          syncStageCardBadge(key);
+        });
+      });
+    });
+    $$('button[data-test-stage]').forEach((btn) => {
+      btn.addEventListener('click', () => testStageConnection(btn.dataset.testStage, btn));
+    });
   }
 
   /* ================================================================ Modals: Settings, Credits, PAT & Admin */
@@ -119,6 +276,7 @@ export function createAccountAdminModule(ctx) {
     $('#localOnlyConcurrency').classList.toggle('hidden', web);
     $('#localSourcesCard').classList.toggle('hidden', web);
     $('#providerOllamaBtn')?.classList.toggle('hidden', web);
+    $$('.stage-prov-ollama').forEach((opt) => { opt.hidden = web; opt.disabled = web; });
     $('#localSessionKeyWrap')?.classList.toggle('hidden', web);
     $('#changePwdBox')?.classList.toggle('hidden', !web);
     const testBtn = $('#btnTestLlm');
@@ -134,27 +292,30 @@ export function createAccountAdminModule(ctx) {
       S.llmConfig = c;
       $('#cfgUseByok').checked = !!c.use_byok;
       $('#webPlatformHint').textContent = c.platform_llm_ready
-        ? `未开启 BYOK 时将使用平台默认模型（${c.platform_model}）并按实际 Token 扣减积分。`
+        ? `未开启 BYOK 时将使用平台内置智能引擎（${c.platform_model || '文枢智能引擎'}）并按实际用量扣减积分。`
         : '平台当前未配置默认模型，请开启 BYOK 并填写您自己的 HTTPS API 接口与密钥。';
       $('#cfgBaseUrl').value = c.base_url || '';
       $('#cfgApiKey').value = '';
       $('#cfgApiKey').placeholder = c.has_api_key ? '已加密保存（留空保留）' : 'sk-...';
       $('#cfgClearKey').checked = false;
-      $('#cfgModel').value = c.llm_model || 'deepseek-chat';
+      $('#cfgModel').value = c.byok_model || '';
       const fmtVal = normalizeUiApiFormat(c.api_format || c.llm_api_format);
       if ($('#cfgApiFormat')) $('#cfgApiFormat').value = fmtVal;
       const sm = c.stage_models || {};
-      $('#cfgMPlan').value = sm.plan || '';
-      $('#cfgMLit').value = sm.literature || '';
-      $('#cfgMWrite').value = sm.write || '';
-      $('#cfgMReview').value = sm.review || '';
-      $('#cfgMEdit').value = sm.edit || '';
+      const hasStageEndpoint = populateStageConfigs(c.stage_configs, sm);
       const pk = detectProvider(c.base_url);
       setActiveProviderChip(pk);
       const hasStageOverride = Object.values(sm).some((v) => String(v || '').trim().length > 0);
-      if ($('#cfgAdvancedFold')) $('#cfgAdvancedFold').open = (pk === 'custom' || hasStageOverride);
-      const curSig = `byok|${(c.base_url || '').trim()}|${(c.llm_model || 'deepseek-chat').trim()}|${fmtVal}|${c.has_api_key ? '1' : '0'}`;
+      if ($('#cfgAdvancedFold')) $('#cfgAdvancedFold').open = (pk === 'custom' || hasStageOverride || hasStageEndpoint);
+      const curSig = getLlmConfigSig({
+        effective_mode: 'byok',
+        llm_base_url: c.base_url || '',
+        llm_model: c.byok_model || 'deepseek-chat',
+        llm_api_format: fmtVal,
+        has_api_key: !!c.has_api_key,
+      });
       syncSettingsStatusBanner(!!c.has_api_key, !!(S.llmVerifiedSig && S.llmVerifiedSig === curSig));
+      syncTestButtonsForMode();
       openModal('modalSettings');
       return;
     }
@@ -171,16 +332,12 @@ export function createAccountAdminModule(ctx) {
     $('#cfgTimeout').value = c.llm_timeout || 120;
     $('#cfgConcurrency').value = c.llm_max_concurrency || 3;
     const sm = c.stage_models || {};
-    $('#cfgMPlan').value = sm.plan || '';
-    $('#cfgMLit').value = sm.literature || '';
-    $('#cfgMWrite').value = sm.write || '';
-    $('#cfgMReview').value = sm.review || '';
-    $('#cfgMEdit').value = sm.edit || '';
+    const hasStageEndpoint = populateStageConfigs(c.stage_configs, sm);
     const pk = detectProvider(c.llm_base_url);
     setActiveProviderChip(pk);
     const hasStageOverride = Object.values(sm).some((v) => String(v || '').trim().length > 0);
-    if ($('#cfgAdvancedFold')) $('#cfgAdvancedFold').open = (pk === 'custom' || hasStageOverride);
-    const curSig = `${c.effective_mode || 'local'}|${(c.llm_base_url || '').trim()}|${(c.llm_model || 'deepseek-chat').trim()}|${fmtVal}|${c.has_api_key ? '1' : '0'}`;
+    if ($('#cfgAdvancedFold')) $('#cfgAdvancedFold').open = (pk === 'custom' || hasStageOverride || hasStageEndpoint);
+    const curSig = getLlmConfigSig(c);
     syncSettingsStatusBanner(!!c.has_api_key, !!(S.llmVerifiedSig && S.llmVerifiedSig === curSig));
     $('#cfgOaMail').value = c.openalex_mailto || '';
     $('#cfgCrMail').value = c.crossref_mailto || '';
@@ -191,6 +348,7 @@ export function createAccountAdminModule(ctx) {
     $('#cfgSrcOa').checked = srcs.openalex !== false;
     $('#cfgSrcCr').checked = srcs.crossref !== false;
     $('#cfgSrcS2').checked = !!srcs.semantic;
+    syncTestButtonsForMode();
     openModal('modalSettings');
   }
 
@@ -224,13 +382,32 @@ export function createAccountAdminModule(ctx) {
         btn.classList.add('is-verified');
         btn.textContent = '✓ 已连接';
       }
-      const effMode = isWeb() ? ($('#cfgUseByok').checked ? 'byok' : 'platform') : (S.config?.effective_mode || 'local');
-      const hasKey = !!($('#cfgApiKey').value.trim() || S.config?.has_api_key || S.llmConfig?.has_api_key);
+      const effMode = isWeb() ? ($('#cfgUseByok').checked ? 'byok' : 'platform') : 'local';
+      const effUrl = $('#cfgBaseUrl').value.trim();
+      const effModel = $('#cfgModel').value.trim() || 'deepseek-chat';
       const effFmt = normalizeUiApiFormat($('#cfgApiFormat')?.value);
-      S.llmVerifiedSig = `${effMode}|${$('#cfgBaseUrl').value.trim()}|${$('#cfgModel').value.trim() || 'deepseek-chat'}|${effFmt}|${hasKey ? '1' : '0'}`;
+      const hasKey = effMode === 'platform'
+        ? true
+        : !!($('#cfgApiKey').value.trim() || S.config?.has_api_key || S.llmConfig?.has_api_key);
+      const verifiedSig = getLlmConfigSig({
+        effective_mode: effMode,
+        llm_base_url: effUrl,
+        llm_model: effModel,
+        llm_api_format: effFmt,
+        has_api_key: hasKey,
+      });
+      S.llmVerifiedSig = verifiedSig;
       syncSettingsStatusBanner(hasKey, true);
       if (isWeb()) await refreshMe().catch(() => {});
-      loadConfig().catch(() => {});
+      await loadConfig().catch(() => {});
+      // Re-apply verified signature in case loadConfig() saw unsaved previous config on disk
+      S.llmVerifiedSig = verifiedSig;
+      const badge = $('#llmBadge');
+      if (badge) {
+        const modeLbl = effMode === 'byok' ? 'BYOK' : (isWeb() ? '平台模型' : '内置智能体');
+        badge.className = 'badge ok topbar-badge';
+        badge.textContent = `${modeLbl} · 已连通 · ${effModel}`;
+      }
       toast(`模型接口连通测试通过${feeNote}`);
     } catch (err) {
       S.llmVerifiedSig = '';
@@ -252,13 +429,7 @@ export function createAccountAdminModule(ctx) {
 
   async function saveSettings() {
     try {
-      const stageModels = {
-        plan: $('#cfgMPlan').value.trim(),
-        literature: $('#cfgMLit').value.trim(),
-        write: $('#cfgMWrite').value.trim(),
-        review: $('#cfgMReview').value.trim(),
-        edit: $('#cfgMEdit').value.trim(),
-      };
+      const { stageModels, stageConfigs } = collectStagePayloads();
       if (isWeb()) {
         const body = {
           use_byok: $('#cfgUseByok').checked,
@@ -268,9 +439,12 @@ export function createAccountAdminModule(ctx) {
           llm_model: $('#cfgModel').value.trim() || 'deepseek-chat',
           api_format: normalizeUiApiFormat($('#cfgApiFormat')?.value),
           stage_models: stageModels,
+          stage_configs: stageConfigs,
         };
-        await api('/api/v1/me/llm-config', { method: 'PUT', body });
-        S.llmVerifiedSig = '';
+        const prevSig = S.llmVerifiedSig;
+        const savedWeb = await api('/api/v1/me/llm-config', { method: 'PUT', body });
+        const nextSig = getLlmConfigSig(savedWeb);
+        S.llmVerifiedSig = (prevSig && prevSig === nextSig) ? prevSig : '';
         await Promise.all([loadConfig(), refreshMe()]);
         closeModal('modalSettings');
         toast('个人模型设置已加密保存');
@@ -284,6 +458,7 @@ export function createAccountAdminModule(ctx) {
         llm_timeout: Number($('#cfgTimeout').value) || 120,
         llm_max_concurrency: Number($('#cfgConcurrency').value) || 3,
         stage_models: stageModels,
+        stage_configs: stageConfigs,
         openalex_mailto: $('#cfgOaMail').value.trim(),
         crossref_mailto: $('#cfgCrMail').value.trim(),
         sources_enabled: {
@@ -297,8 +472,13 @@ export function createAccountAdminModule(ctx) {
       if ($('#cfgS2Key').value.trim()) patch.semantic_api_key = $('#cfgS2Key').value.trim();
       if ($('#cfgClearS2Key')?.checked) patch.clear_semantic_key = true;
       if ($('#cfgSessionOnly')?.checked) patch.session_only = true;
-      await api('/api/v1/config', { method: 'POST', body: patch });
-      S.llmVerifiedSig = '';
+      const prevSig = S.llmVerifiedSig;
+      const savedLocal = await api('/api/v1/config', { method: 'POST', body: patch });
+      const nextSig = getLlmConfigSig({
+        ...savedLocal,
+        llm_api_format: savedLocal.llm_api_format || patch.llm_api_format,
+      });
+      S.llmVerifiedSig = (prevSig && prevSig === nextSig) ? prevSig : '';
       await loadConfig();
       closeModal('modalSettings');
       toast(patch.session_only ? '配置已保存（密钥仅本次会话有效，未写入磁盘）' : '配置已保存（密钥已本机加密落盘）');
@@ -387,9 +567,149 @@ export function createAccountAdminModule(ctx) {
     } catch {}
   }
 
+  let _admPlatformBound = false;
+
+  async function loadAdminPlatformLlm() {
+    if (!$('#admPlatformLlmCard')) return;
+    const d = await api('/api/v1/admin/platform-llm');
+    const pill = $('#admPlatStatusPill');
+    if (pill) {
+      pill.className = d.ready ? 'pill pill-ok' : 'pill pill-warn';
+      pill.textContent = d.ready ? (d.has_override ? '已在线接管 · 就绪' : 'ENV 默认 · 就绪') : '未就绪';
+    }
+    if ($('#admPlatAlias')) $('#admPlatAlias').value = d.alias || '文枢智能引擎';
+    if ($('#admPlatModel')) $('#admPlatModel').value = d.llm_model || '';
+    if ($('#admPlatUrl')) $('#admPlatUrl').value = d.base_url || '';
+    if ($('#admPlatKey')) {
+      $('#admPlatKey').value = '';
+      $('#admPlatKey').placeholder = d.has_api_key ? '已加密保存（留空保留）' : 'sk-...';
+    }
+    if ($('#admPlatClearKey')) $('#admPlatClearKey').checked = false;
+    if ($('#admPlatFmt')) $('#admPlatFmt').value = normalizeUiApiFormat(d.api_format);
+    if ($('#admPlatTimeout')) $('#admPlatTimeout').value = d.llm_timeout || 120;
+    if ($('#admPlatConcurrency')) $('#admPlatConcurrency').value = d.llm_max_concurrency || 3;
+    if ($('#admPlatTestRes')) $('#admPlatTestRes').textContent = '';
+
+    const sc = d.stage_configs || {};
+    let anyStageCustom = false;
+    STAGE_META.forEach(({ key }) => {
+      const it = sc[key] || {};
+      if ($(`#admStModel_${key}`)) $(`#admStModel_${key}`).value = it.model || '';
+      if ($(`#admStFmt_${key}`)) $(`#admStFmt_${key}`).value = it.api_format || '';
+      if ($(`#admStUrl_${key}`)) $(`#admStUrl_${key}`).value = it.base_url || '';
+      if ($(`#admStKey_${key}`)) {
+        $(`#admStKey_${key}`).value = '';
+        $(`#admStKey_${key}`).placeholder = it.has_api_key ? '已加密保存（留空保留）' : '留空继承同源或保留已存';
+      }
+      if ($(`#admStClear_${key}`)) $(`#admStClear_${key}`).checked = false;
+      if ($(`#admStTestRes_${key}`)) $(`#admStTestRes_${key}`).textContent = '';
+      if (it.model || it.base_url || it.has_api_key || it.api_format) anyStageCustom = true;
+    });
+    if ($('#admPlatStagesFold')) $('#admPlatStagesFold').open = anyStageCustom;
+    if ($('#admPlatPricingJson')) {
+      $('#admPlatPricingJson').value = JSON.stringify(d.model_pricing || {}, null, 2);
+    }
+  }
+
+  function bindAdminPlatformControls() {
+    if (_admPlatformBound) return;
+    _admPlatformBound = true;
+    $('#btnAdmTestPlatform')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const out = $('#admPlatTestRes');
+      btn.disabled = true;
+      if (out) out.textContent = '探测中…';
+      try {
+        const res = await api('/api/v1/admin/platform-llm/test', {
+          method: 'POST',
+          body: {
+            base_url: $('#admPlatUrl')?.value.trim() || '',
+            api_key: $('#admPlatKey')?.value.trim() || '',
+            llm_model: $('#admPlatModel')?.value.trim() || '',
+            api_format: $('#admPlatFmt')?.value || '',
+          },
+        });
+        const fmtLbl = res.api_format === 'responses' ? 'Responses · ' : (res.api_format === 'chat_completions' ? 'Chat · ' : '');
+        if (out) out.textContent = `✓ 已连通（${fmtLbl}${res.model} · ${res.latency_ms}ms）`;
+        toast('平台主通道连通正常');
+      } catch (err) {
+        if (out) out.textContent = `未连通：${err.message}`;
+        toast(err.message, true);
+      } finally { btn.disabled = false; }
+    });
+    $$('button[data-adm-test-stage]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const stage = btn.dataset.admTestStage;
+        const out = $(`#admStTestRes_${stage}`);
+        btn.disabled = true;
+        if (out) out.textContent = '探测中…';
+        try {
+          const res = await api('/api/v1/admin/platform-llm/test', {
+            method: 'POST',
+            body: {
+              stage,
+              base_url: $(`#admStUrl_${stage}`)?.value.trim() || '',
+              api_key: $(`#admStKey_${stage}`)?.value.trim() || '',
+              llm_model: $(`#admStModel_${stage}`)?.value.trim() || '',
+              api_format: $(`#admStFmt_${stage}`)?.value || '',
+            },
+          });
+          const fmtLbl = res.api_format === 'responses' ? 'Responses · ' : (res.api_format === 'chat_completions' ? 'Chat · ' : '');
+          if (out) out.textContent = `✓ 已连通（${fmtLbl}${res.model} · ${res.latency_ms}ms）`;
+          toast(`平台阶段 ${stage} 连通正常`);
+        } catch (err) {
+          if (out) out.textContent = `未连通：${err.message}`;
+          toast(err.message, true);
+        } finally { btn.disabled = false; }
+      });
+    });
+    $('#btnSaveAdminPlatform')?.addEventListener('click', async () => {
+      let modelPricing = null;
+      const rawPricing = ($('#admPlatPricingJson')?.value || '').trim();
+      if (rawPricing) {
+        try {
+          modelPricing = JSON.parse(rawPricing);
+        } catch {
+          toast('模型积分倍率 JSON 格式不正确', true);
+          return;
+        }
+      }
+      const stageConfigs = {};
+      STAGE_META.forEach(({ key }) => {
+        stageConfigs[key] = {
+          base_url: $(`#admStUrl_${key}`)?.value.trim() || '',
+          api_key: $(`#admStKey_${key}`)?.value.trim() || '',
+          clear_api_key: !!$(`#admStClear_${key}`)?.checked,
+          model: $(`#admStModel_${key}`)?.value.trim() || '',
+          api_format: $(`#admStFmt_${key}`)?.value || '',
+        };
+      });
+      try {
+        await api('/api/v1/admin/platform-llm', {
+          method: 'PUT',
+          body: {
+            alias: $('#admPlatAlias')?.value.trim() || '文枢智能引擎',
+            base_url: $('#admPlatUrl')?.value.trim() || '',
+            api_key: $('#admPlatKey')?.value.trim() || '',
+            clear_api_key: !!$('#admPlatClearKey')?.checked,
+            llm_model: $('#admPlatModel')?.value.trim() || 'deepseek-chat',
+            api_format: normalizeUiApiFormat($('#admPlatFmt')?.value),
+            llm_timeout: Number($('#admPlatTimeout')?.value) || 120,
+            llm_max_concurrency: Number($('#admPlatConcurrency')?.value) || 3,
+            stage_configs: stageConfigs,
+            ...(modelPricing !== null ? { model_pricing: modelPricing } : {}),
+          },
+        });
+        await Promise.all([loadAdminOverview(), loadAdminPlatformLlm(), loadConfig()]);
+        toast('平台引擎配置已加密保存并立即生效');
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+
   async function openAdminModal() {
+    bindAdminPlatformControls();
     try {
-      await Promise.all([loadAdminOverview(), loadAdminUsers(''), loadAdminRedeemCodes()]);
+      await Promise.all([loadAdminOverview(), loadAdminPlatformLlm(), loadAdminUsers(''), loadAdminRedeemCodes()]);
       openModal('modalAdmin');
     } catch (e) { toast(e.message, true); }
   }
@@ -403,9 +723,32 @@ export function createAccountAdminModule(ctx) {
       <div class="stat-tile"><div class="lbl">运行中任务</div><div class="val">${st.active_jobs || 0}</div></div>
       <div class="stat-tile"><div class="lbl">平台总 Tokens</div><div class="val">${st.platform_total_tokens || 0}</div></div>
     `;
+    const pe = st.platform_engine;
+    let peBox = $('#adminPlatformEngineBox');
+    if (pe && $('#adminStatsGrid')) {
+      if (!peBox) {
+        peBox = document.createElement('div');
+        peBox.id = 'adminPlatformEngineBox';
+        peBox.className = 'sub-card';
+        peBox.style.marginTop = '10px';
+        $('#adminStatsGrid').insertAdjacentElement('afterend', peBox);
+      }
+      const stParts = Object.entries(pe.stages || {}).map(([k, v]) => {
+        const tag = v.independent ? `${v.model}@独立通道` : v.model;
+        return `<span class="pill ${v.ready ? 'pill-ok' : 'pill-muted'}">${esc(k)}: ${esc(tag || '未配')}</span>`;
+      }).join(' ');
+      peBox.innerHTML = `<div style="font-size:12.5px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <strong>🔒 平台引擎（仅管理员可见）</strong>
+        <span class="muted">对外别名：${esc(pe.alias || '文枢智能引擎')}</span>
+        <span class="muted">主模型：<code>${esc(pe.primary_model || '未配')}</code> (${esc(pe.api_format || 'auto')})</span>
+        ${pe.primary_host ? `<span class="muted">主域：<code>${esc(pe.primary_host)}</code></span>` : ''}
+      </div>
+      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px">${stParts}</div>`;
+    }
     const cfg = st.settings || {};
     $('#admInitCredits').value = cfg.initial_user_credits ?? 50000;
     $('#admMinCredits').value = cfg.min_start_credits ?? 500;
+    if ($('#admRunRateLimit')) $('#admRunRateLimit').value = cfg.llm_run_rate_limit_per_hour ?? 12;
     $('#admAllowSignup').checked = cfg.allow_signup !== false;
     $('#admRequireEmail').checked = cfg.require_email_verification !== false;
     $('#admSmtpBadge').textContent = cfg.smtp_ready ? 'SMTP 已就绪' : 'SMTP 未配置';

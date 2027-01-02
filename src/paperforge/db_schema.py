@@ -190,6 +190,7 @@ user_llm_configs = Table(
     Column("llm_model", Text, nullable=False, server_default=""),
     Column("api_format", Text, nullable=False, server_default="auto"),
     Column("stage_models", Text, nullable=False, server_default="{}"),
+    Column("stage_configs", Text, nullable=False, server_default="{}"),
     Column("updated_at", Float, nullable=False),
 )
 

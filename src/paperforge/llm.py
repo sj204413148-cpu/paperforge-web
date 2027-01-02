@@ -14,7 +14,7 @@ import httpx
 from httpcore._backends.anyio import AnyIOBackend
 
 from . import crypto
-from .config import load_config, normalize_api_format, resolve_stage_model
+from .config import STAGES, load_config, normalize_api_format, resolve_stage_llm_config
 
 
 class _SSRFSafeAsyncBackend(AnyIOBackend):
@@ -218,8 +218,31 @@ def _build_chat_payload(
     return payload
 
 
+_NORMAL_FINISH_REASONS = frozenset({"stop", "end_turn", "completed"})
+
+
+def is_abnormal_finish_reason(reason: str | None) -> bool:
+    """Return True when a model finish reason signals truncation, filtering, or error."""
+    norm = str(reason or "").strip().lower()
+    return bool(norm) and norm not in _NORMAL_FINISH_REASONS
+
+
+def _extract_error_detail(raw_err: Any) -> str:
+    if isinstance(raw_err, dict):
+        return str(raw_err.get("message") or raw_err.get("code") or raw_err.get("type") or raw_err)
+    return str(raw_err or "")
+
+
 def _parse_responses_object(data: dict[str, Any], chosen_model: str) -> tuple[str, str, str, dict[str, Any], bool]:
     """Extract (content, model, finish_reason, normalized_usage, usage_missing) from a Responses payload."""
+    if data.get("error"):
+        err_msg = sanitize_error_message(_extract_error_detail(data.get("error")))
+        raise LLMError(f"上游模型返回错误：{err_msg}")
+
+    status = str(data.get("status") or "").lower()
+    if status in ("failed", "cancelled"):
+        raise LLMError(f"上游模型响应异常结束（status={status}）")
+
     parts: list[str] = []
     output_items = data.get("output")
     if isinstance(output_items, list):
@@ -249,7 +272,6 @@ def _parse_responses_object(data: dict[str, Any], chosen_model: str) -> tuple[st
         c0 = data["choices"][0] if isinstance(data["choices"][0], dict) else {}
         content = str((c0.get("message") or {}).get("content") or "").strip()
 
-    status = str(data.get("status") or "").lower()
     inc_details = data.get("incomplete_details") if isinstance(data.get("incomplete_details"), dict) else {}
     inc_reason = str(inc_details.get("reason") or "").lower()
     if status == "incomplete":
@@ -305,9 +327,16 @@ def _parse_sse_responses_stream(raw_text: str, chosen_model: str) -> tuple[str, 
         if not isinstance(ev, dict):
             continue
         ev_type = str(ev.get("type") or "")
+        if ev_type == "error" or ev.get("error"):
+            err_msg = sanitize_error_message(_extract_error_detail(ev.get("error") or ev.get("message") or "SSE error"))
+            raise LLMError(f"上游 SSE 返回错误：{err_msg}")
         if ev_type == "response.output_text.delta" and isinstance(ev.get("delta"), str):
             deltas.append(ev["delta"])
-        elif ev_type in ("response.completed", "response.incomplete", "response.failed"):
+        elif ev_type == "response.failed":
+            resp_obj = ev.get("response") if isinstance(ev.get("response"), dict) else {}
+            err_msg = sanitize_error_message(_extract_error_detail(resp_obj.get("error") or ev.get("message") or "response.failed"))
+            raise LLMError(f"上游模型响应失败：{err_msg}")
+        elif ev_type in ("response.completed", "response.incomplete"):
             resp_obj = ev.get("response")
             if isinstance(resp_obj, dict):
                 final_obj = resp_obj
@@ -326,7 +355,13 @@ def _parse_sse_responses_stream(raw_text: str, chosen_model: str) -> tuple[str, 
 
 
 def _parse_chat_object(data: dict[str, Any], chosen_model: str) -> tuple[str, str, str, dict[str, Any], bool]:
-    choice0 = (data.get("choices") or [{}])[0]
+    if data.get("error"):
+        err_msg = sanitize_error_message(_extract_error_detail(data.get("error")))
+        raise LLMError(f"上游模型返回错误：{err_msg}")
+    choices = data.get("choices")
+    if not isinstance(choices, list) or len(choices) == 0:
+        raise LLMError("上游模型未返回有效 choices 结果")
+    choice0 = choices[0] if isinstance(choices[0], dict) else {}
     content = str((choice0.get("message") or {}).get("content") or "").strip()
     finish_reason = str(choice0.get("finish_reason") or "")
     raw_usage = data.get("usage")
@@ -445,14 +480,16 @@ class AsyncLLMClient:
         retries: int = 2,
     ) -> LLMResult:
         cfg = self._cfg()
-        base_url = str(cfg.get("llm_base_url") or "").strip().rstrip("/")
-        api_key = str(cfg.get("llm_api_key") or "").strip()
+        resolved = resolve_stage_llm_config(stage, cfg)
+        base_url = resolved["base_url"].rstrip("/")
+        api_key = resolved["api_key"]
         if not base_url or not api_key:
-            raise LLMError("未配置 LLM_BASE_URL 或 LLM_API_KEY。请在设置中填写，或改用外部 Agent 模式。")
+            stage_hint = f"（阶段：{stage}）" if stage in STAGES else ""
+            raise LLMError(f"未配置大模型接口地址或 API Key{stage_hint}。请在设置中填写，或改用外部 Agent 模式。")
 
-        chosen_model = model or resolve_stage_model(stage, cfg)
+        chosen_model = model or resolved["model"]
         timeout = float(cfg.get("llm_timeout") or 120)
-        configured_fmt = normalize_api_format(cfg.get("llm_api_format"))
+        configured_fmt = resolved["api_format"]
         candidates = _resolve_wire_candidates(base_url, configured_fmt)
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -588,27 +625,34 @@ class AsyncLLMClient:
 
         raise LLMError(f"LLM 重试后仍失败：{last_err}")
 
-    async def test_connection(self, model: str | None = None) -> dict[str, Any]:
+    async def test_connection(self, model: str | None = None, stage: str | None = None) -> dict[str, Any]:
         cfg = self._cfg()
-        chosen_model = (model or cfg.get("llm_model") or "deepseek-chat").strip()
+        eff_stage = stage if (stage and stage in STAGES) else "__primary__"
+        resolved = resolve_stage_llm_config(eff_stage, cfg)
+        chosen_model = (model or resolved["model"] or "deepseek-chat").strip()
         short_cfg = {**cfg, "llm_timeout": min(float(cfg.get("llm_timeout") or 20), 20.0)}
         orig = self._override_cfg
         self._override_cfg = short_cfg
         try:
             res = await self.chat(
                 [{"role": "user", "content": "请回复 OK"}],
-                stage="write",
+                stage=eff_stage,
                 temperature=0.0,
                 max_tokens=256,
                 model=chosen_model,
                 retries=0,
             )
+            reply_text = (res.content or "").strip()
+            if not reply_text:
+                raise LLMError("模型返回空内容，连通测试未通过")
+            if is_abnormal_finish_reason(res.finish_reason):
+                raise LLMError(f"模型异常结束（finish_reason={res.finish_reason}），连通测试未通过")
             return {
                 "ok": True,
                 "model": res.model,
-                "api_format": res.api_format or normalize_api_format(cfg.get("llm_api_format")),
+                "api_format": res.api_format or resolved["api_format"],
                 "latency_ms": res.latency_ms,
-                "reply": (res.content or "OK")[:80],
+                "reply": reply_text[:80],
                 "prompt_tokens": int(res.prompt_tokens or 0),
                 "completion_tokens": int(res.completion_tokens or 0),
                 "total_tokens": int(res.total_tokens or 0),

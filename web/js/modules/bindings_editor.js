@@ -528,17 +528,43 @@ export function bindEditorAndExportEvents(ctx) {
         : Object.entries(rawTrunc).map(([k, v]) => ({ id: k, task_id: k, ...(v || {}) }));
       if (!trunc.length || !S.project) return;
       const item = trunc[trunc.length - 1];
-      const sid = item.section_id || (Array.isArray(item.section_ids) ? item.section_ids[0] : '') || S.selectedSecId;
+      const secIds = Array.isArray(item.section_ids) && item.section_ids.length
+        ? item.section_ids
+        : (item.section_id ? [item.section_id] : (S.selectedSecId ? [S.selectedSecId] : []));
+      const sid = item.section_id || secIds[0] || S.selectedSecId;
       if (!sid) { toast('找不到对应章节', true); return; }
       try {
         toast('正在无缝续写截断稿…');
-        const res = await api(`/api/v1/sections/${sid}/continue`, { method: 'POST', body: { draft_text: item.content || '' } });
-        S.selectedSecId = sid;
-        await api(`/api/v1/sections/${sid}`, { method: 'PATCH', body: { content: res.merged_text } });
-        const q = item.id ? `&draft_id=${encodeURIComponent(item.id)}` : '';
-        await api(`/api/v1/projects/${S.project.id}/drafts?kind=truncated${q}`, { method: 'DELETE' });
-        await loadProject(S.project.id);
-        toast('已续写并保存至章节正文');
+        const res = await api(`/api/v1/sections/${sid}/continue`, {
+          method: 'POST',
+          body: {
+            draft_text: item.content || '',
+            draft_id: item.id || null,
+            section_ids: secIds,
+            apply: true,
+          },
+        });
+        if (res.truncated) {
+          await loadProject(S.project.id);
+          toast(`续写再次截断或异常结束（${res.finish_reason || 'empty'}），原稿未动，最新进展已保留在候选稿中`, true);
+          return;
+        }
+        if (res.partial) {
+          const miss = (res.missing_headings || []).join('、');
+          await loadProject(S.project.id);
+          toast(`已写入部分章节，仍有章节未补全（${miss || '待核对'}），候选稿已保留`, true);
+          return;
+        }
+        if (res.applied) {
+          const first = (res.updated_sections || [])[0];
+          S.selectedSecId = first?.id || sid;
+          await loadProject(S.project.id);
+          const cnt = (res.updated_sections || []).length || 1;
+          toast(`已续写并按章节精准保存（共 ${cnt} 节）`);
+        } else {
+          await loadProject(S.project.id);
+          toast('续写已完成，请核对候选稿后再应用');
+        }
       } catch (e) { toast(e.message, true); }
     });
     $('#btnClearDrafts')?.addEventListener('click', async () => {

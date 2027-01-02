@@ -5,7 +5,7 @@ from io import BytesIO
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from .. import (
@@ -139,8 +139,8 @@ def get_project(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
         "sections": secs,
         "references": storage.list_references(pid),
         "uploads": storage.list_uploads(pid),
-        "manifest": orchestrator.pipeline_manifest(pid),
-        "job": runner.get_job(pid),
+        "manifest": orchestrator.pipeline_manifest(pid, is_admin=(user.role == "admin")),
+        "job": runner.sanitize_job_for_client(runner.get_job(pid)),
     })
 
 
@@ -652,14 +652,19 @@ def restore_section_revision(
 async def polish_section_excerpt(
     sid: str,
     body: SectionPolishPayload,
+    request: Request,
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
     sec, proj = auth.require_section_access(sid, user)
+    cfg, billing_mode = billing.resolve_effective_llm_config(user.id)
+    auth.guard_llm_invocation(request, user, billing_mode=billing_mode)
     if is_web_mode():
         ratelimit.check_rate_limit(f"polish:{user.id}", 40, 3600)
-    cfg, billing_mode = billing.resolve_effective_llm_config(user.id)
-    if not llm_ready(cfg):
-        raise HTTPException(400, "尚未配置可用模型接口，请先在右上角「模型设置」中配置或开启 BYOK")
+        ratelimit.check_rate_limit(f"polish_ip:{ratelimit.client_ip(request)}", 80, 3600)
+        if billing_mode == "platform" and user.role != "admin":
+            ratelimit.check_rate_limit(f"platform_burst:{user.id}", 15, 60)
+    if not llm_ready(cfg, stage="edit"):
+        raise HTTPException(400, "尚未配置可用模型接口（edit 阶段），请先在右上角「模型设置」中配置或开启 BYOK")
     if billing_mode == "platform":
         billing.check_sufficient_credits(user.id, min_credits=1)
     refs = storage.list_references(str(proj["id"]), selected_only=True)
@@ -696,7 +701,7 @@ async def polish_section_excerpt(
         "revised": res.content.strip(),
         "finish_reason": finish_reason,
         "truncated": finish_reason.lower() == "length",
-        "model": res.model,
+        "model": billing.public_model_name(res.model, billing_mode=billing_mode, is_admin=(user.role == "admin")),
         "prompt_tokens": res.prompt_tokens,
         "completion_tokens": res.completion_tokens,
         "total_tokens": res.total_tokens,
@@ -709,44 +714,220 @@ async def polish_section_excerpt(
 async def continue_section_draft(
     sid: str,
     body: SectionContinuePayload,
+    request: Request,
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
     sec, proj = auth.require_section_access(sid, user)
+    cfg, billing_mode = billing.resolve_effective_llm_config(user.id)
+    auth.guard_llm_invocation(request, user, billing_mode=billing_mode)
     if is_web_mode():
         ratelimit.check_rate_limit(f"continue:{user.id}", 20, 3600)
-    cfg, billing_mode = billing.resolve_effective_llm_config(user.id)
-    if not llm_ready(cfg):
-        raise HTTPException(400, "尚未配置可用模型接口，请先在右上角「模型设置」中配置或开启 BYOK")
+        ratelimit.check_rate_limit(f"continue_ip:{ratelimit.client_ip(request)}", 40, 3600)
+        if billing_mode == "platform" and user.role != "admin":
+            ratelimit.check_rate_limit(f"platform_burst:{user.id}", 10, 60)
+    if not llm_ready(cfg, stage="write"):
+        raise HTTPException(400, "尚未配置可用模型接口（write 阶段），请先在右上角「模型设置」中配置或开启 BYOK")
     if billing_mode == "platform":
         billing.check_sufficient_credits(user.id, min_credits=1)
-    draft = (body.draft_text or sec.get("content") or "").strip()
+
+    pid = str(proj["id"])
+    all_secs = storage.list_sections(pid)
+    meta = dict(proj.get("meta") or {})
+    trunc_list = orchestrator.normalize_truncated_drafts(meta.get("truncated_drafts"), all_secs)
+    matched_draft = next((d for d in trunc_list if body.draft_id and str(d.get("id")) == str(body.draft_id)), None)
+
+    draft = (body.draft_text or (matched_draft.get("content") if matched_draft else "") or sec.get("content") or "").strip()
     if not draft:
         raise HTTPException(400, "没有可续写的草稿内容")
-    refs = storage.list_references(str(proj["id"]), selected_only=True)
-    brief = prompts.build_continue_prompt(proj, sec, draft, refs=refs)
+
+    # Resolve target section list preserving project outline order
+    wanted_ids: list[str] = []
+    if body.section_ids:
+        wanted_ids = [str(x) for x in body.section_ids if str(x).strip()]
+    elif matched_draft and matched_draft.get("section_ids"):
+        wanted_ids = [str(x) for x in matched_draft["section_ids"] if str(x).strip()]
+    if sid not in wanted_ids:
+        wanted_ids.insert(0, sid)
+    wanted_set = set(wanted_ids)
+    target_sections = [s for s in all_secs if s["id"] in wanted_set]
+    if not target_sections:
+        target_sections = [sec]
+
+    refs = storage.list_references(pid, selected_only=True)
+    brief = prompts.build_continue_prompt(proj, sec, draft, refs=refs, sections=target_sections)
+    word_budget = sum(int(s.get("target_words") or 800) for s in target_sections)
+    max_tok = min(8000 if len(target_sections) > 1 else 6000, max(1200, word_budget * 2))
     try:
         client = llm.AsyncLLMClient(cfg)
         res = await client.chat(
             [{"role": "system", "content": brief["system"]}, {"role": "user", "content": brief["prompt"]}],
             stage="write",
             temperature=0.6,
-            max_tokens=min(6000, max(1200, int(sec.get("target_words") or 800) * 2)),
+            max_tokens=max_tok,
         )
     except llm.LLMError as exc:
         raise HTTPException(502, _sanitize_web_error(exc)) from exc
 
-    bal_after = billing.charge_usage(user.id, str(proj["id"]), "", "continue", res, billing_mode)
+    bal_after = billing.charge_usage(user.id, pid, "", "continue", res, billing_mode)
     credits_used = (
         billing.calculate_credits(res.model, res.prompt_tokens, res.completion_tokens)
         if billing_mode == "platform"
         else 0
     )
-    tail = orchestrator.clean_body(res.content)
+
+    finish_reason = str(res.finish_reason or "").strip()
+    raw_tail = str(res.content or "").strip()
+    raw_tail = re.sub(r"^```(?:markdown|md)?\s*\n?", "", raw_tail, flags=re.I)
+    raw_tail = re.sub(r"\n?```\s*$", "", raw_tail).strip()
+    is_multi_hint = len(target_sections) > 1 or bool(orchestrator.split_markdown_sections(draft))
+    tail = raw_tail if is_multi_hint else orchestrator.clean_body(raw_tail)
     merged = (draft.rstrip() + ("\n\n" if tail and not draft.endswith("\n") else "") + tail).strip()
+
+    is_abnormal = llm.is_abnormal_finish_reason(finish_reason)
+    empty_tail = not tail.strip()
+
+    def _update_draft_entry(new_content: str, *, new_sec_ids: list[str] | None = None, new_reason: str = "") -> None:
+        if not body.draft_id:
+            return
+        updated_list = []
+        for d in trunc_list:
+            if str(d.get("id")) == str(body.draft_id):
+                nd = {**d, "content": new_content}
+                if new_sec_ids is not None:
+                    nd["section_ids"] = new_sec_ids
+                    if new_sec_ids:
+                        nd["section_id"] = new_sec_ids[0]
+                    nd["headings"] = [s["heading"] for s in all_secs if s["id"] in set(new_sec_ids)]
+                if new_reason:
+                    nd["finish_reason"] = new_reason
+                updated_list.append(nd)
+            else:
+                updated_list.append(d)
+        storage.update_project_meta(pid, {"truncated_drafts": updated_list})
+
+    def _remove_draft_entry() -> None:
+        if not body.draft_id:
+            return
+        kept = [d for d in trunc_list if str(d.get("id")) != str(body.draft_id)]
+        storage.update_project_meta(pid, {"truncated_drafts": kept})
+
+    # P1-2: Never overwrite original manuscript or delete candidate draft if continuation fails/truncates again
+    if is_abnormal or empty_tail:
+        eff_fr = finish_reason or "empty"
+        if body.draft_id and len(merged) >= len(draft):
+            _update_draft_entry(merged, new_reason=eff_fr)
+        return ok({
+            "continued_text": tail,
+            "merged_text": merged,
+            "finish_reason": eff_fr,
+            "truncated": True,
+            "applied": False,
+            "partial": False,
+            "draft_kept": bool(body.draft_id),
+            "updated_sections": [],
+            "missing_headings": [],
+            "credits_used": credits_used,
+            "balance_after": bal_after,
+        })
+
+    # P1-3: Route multi-section continuations strictly by heading into each target section
+    parsed_parts = orchestrator.split_markdown_sections(merged)
+    is_multi = len(target_sections) > 1 or len(parsed_parts) > 1
+    if is_multi:
+        allowed_ids = [s["id"] for s in target_sections]
+        if body.apply:
+            rep = orchestrator.merge_results(pid, [merged], allowed_section_ids=allowed_ids)
+            filled_ids = set(rep.get("filled_ids") or [])
+            missing_secs = [s for s in target_sections if s["id"] not in filled_ids]
+            if missing_secs:
+                _update_draft_entry(merged, new_sec_ids=[s["id"] for s in missing_secs], new_reason="partial")
+                return ok({
+                    "continued_text": tail,
+                    "merged_text": merged,
+                    "finish_reason": finish_reason or "stop",
+                    "truncated": False,
+                    "applied": False,
+                    "partial": True,
+                    "draft_kept": bool(body.draft_id),
+                    "updated_sections": rep.get("detail") or [],
+                    "missing_headings": [s["heading"] for s in missing_secs],
+                    "credits_used": credits_used,
+                    "balance_after": bal_after,
+                })
+            _remove_draft_entry()
+            return ok({
+                "continued_text": tail,
+                "merged_text": merged,
+                "finish_reason": finish_reason or "stop",
+                "truncated": False,
+                "applied": True,
+                "partial": False,
+                "draft_kept": False,
+                "updated_sections": rep.get("detail") or [],
+                "missing_headings": [],
+                "credits_used": credits_used,
+                "balance_after": bal_after,
+            })
+
+        # Preview-only mode (apply=False): map split parts without modifying DB
+        mapped_preview = []
+        for h, b in parsed_parts:
+            hit, _amb = orchestrator.match_section_ex(h, target_sections)
+            if hit:
+                mapped_preview.append({"id": hit["id"], "heading": hit["heading"], "content": orchestrator.clean_body(b)})
+        return ok({
+            "continued_text": tail,
+            "merged_text": merged,
+            "finish_reason": finish_reason or "stop",
+            "truncated": False,
+            "applied": False,
+            "partial": len(mapped_preview) < len(target_sections),
+            "draft_kept": bool(body.draft_id),
+            "sections_preview": mapped_preview,
+            "updated_sections": [],
+            "missing_headings": [],
+            "credits_used": credits_used,
+            "balance_after": bal_after,
+        })
+
+    # Single-section mode
+    final_single_text = merged
+    if len(parsed_parts) == 1:
+        h0, b0 = parsed_parts[0]
+        hit0, _amb0 = orchestrator.match_section_ex(h0, all_secs)
+        if hit0 and hit0["id"] != sid:
+            if body.draft_id:
+                _update_draft_entry(merged, new_reason="out_of_scope")
+            return ok({
+                "continued_text": tail,
+                "merged_text": merged,
+                "finish_reason": finish_reason or "stop",
+                "truncated": False,
+                "applied": False,
+                "partial": True,
+                "draft_kept": bool(body.draft_id),
+                "updated_sections": [],
+                "missing_headings": [sec["heading"]],
+                "credits_used": credits_used,
+                "balance_after": bal_after,
+            })
+        final_single_text = orchestrator.clean_body(b0)
+
+    updated_secs = []
+    if body.apply:
+        storage.update_section(sid, {"content": final_single_text, "status": "done"}, snapshot_reason="ai_write")
+        _remove_draft_entry()
+        updated_secs = [{"id": sid, "heading": sec["heading"]}]
     return ok({
         "continued_text": tail,
-        "merged_text": merged,
-        "finish_reason": res.finish_reason,
+        "merged_text": final_single_text,
+        "finish_reason": finish_reason or "stop",
+        "truncated": False,
+        "applied": bool(body.apply),
+        "partial": False,
+        "draft_kept": bool(body.draft_id and not body.apply),
+        "updated_sections": updated_secs,
+        "missing_headings": [],
         "credits_used": credits_used,
         "balance_after": bal_after,
     })
@@ -789,7 +970,7 @@ def estimate_project_run(
     proj = auth.require_project_access(pid, user)
     secs = storage.list_sections(pid)
     stages = body.stages or list(STAGES)
-    return ok(billing.estimate_run_cost(proj, secs, stages, user_id=user.id, only_empty=body.only_empty))
+    return ok(billing.estimate_run_cost(proj, secs, stages, user_id=user.id, only_empty=body.only_empty, is_admin=(user.role == "admin")))
 
 
 # ================================================================== Project Figures

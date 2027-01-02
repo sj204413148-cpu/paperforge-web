@@ -12,12 +12,35 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 WEB_DIR = BASE_DIR / "web"
 
 STAGES = ("plan", "literature", "write", "review", "edit")
 API_FORMATS = ("auto", "responses", "chat_completions")
+
+
+def empty_stage_configs() -> dict[str, dict[str, str]]:
+    return {
+        s: {"base_url": "", "api_key": "", "model": "", "api_format": ""}
+        for s in STAGES
+    }
+
+
+def _url_origin(url: str) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if not scheme or not host:
+        return raw.rstrip("/").lower()
+    port = parsed.port
+    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
 
 
 def normalize_api_format(val: Any) -> str:
@@ -45,6 +68,7 @@ DEFAULTS: dict[str, Any] = {
     "llm_timeout": 120,
     "llm_max_concurrency": 3,
     "stage_models": {s: "" for s in STAGES},
+    "stage_configs": empty_stage_configs(),
     "openalex_mailto": "",
     "crossref_mailto": "",
     "semantic_api_key": "",
@@ -166,6 +190,17 @@ def load_config() -> dict[str, Any]:
         for k, v in saved.items():
             if k == "stage_models" and isinstance(v, dict):
                 cfg["stage_models"].update({s: str(v.get(s) or "") for s in STAGES})
+            elif k == "stage_configs" and isinstance(v, dict):
+                for s in STAGES:
+                    sv = v.get(s)
+                    if isinstance(sv, dict):
+                        fmt_raw = str(sv.get("api_format") or "").strip()
+                        cfg["stage_configs"][s] = {
+                            "base_url": str(sv.get("base_url") or "").strip(),
+                            "api_key": str(sv.get("api_key") or "").strip(),
+                            "model": str(sv.get("model") or "").strip(),
+                            "api_format": normalize_api_format(fmt_raw) if fmt_raw else "",
+                        }
             elif k == "sources_enabled" and isinstance(v, dict):
                 cfg["sources_enabled"].update({sk: bool(sv) for sk, sv in v.items()})
             elif k in DEFAULTS:
@@ -175,6 +210,9 @@ def load_config() -> dict[str, Any]:
     for sk, sv in _SESSION_SECRETS.items():
         if sk in DEFAULTS and sv:
             cfg[sk] = sv
+    for stage, sv in _SESSION_STAGE_SECRETS.items():
+        if stage in STAGES and sv:
+            cfg["stage_configs"][stage]["api_key"] = sv
 
     # Strict layer priority: DEFAULTS < config.json < .env < os.environ
     # Within each layer, LLM_* always takes precedence over OPENAI_* aliases.
@@ -210,14 +248,34 @@ def load_config() -> dict[str, Any]:
                 pass
 
     for stage in STAGES:
-        v = _env(f"LLM_MODEL_{stage.upper()}")
-        if v:
-            cfg["stage_models"][stage] = v
+        su = stage.upper()
+        for source_map in (dotenv, os.environ):
+            v_url = source_map.get(f"LLM_BASE_URL_{su}")
+            if v_url is not None and v_url != "":
+                cfg["stage_configs"][stage]["base_url"] = v_url.strip()
+            v_key = source_map.get(f"LLM_API_KEY_{su}")
+            if v_key is not None and v_key != "":
+                cfg["stage_configs"][stage]["api_key"] = v_key.strip()
+            v_model = source_map.get(f"LLM_MODEL_{su}")
+            if v_model is not None and v_model != "":
+                cfg["stage_models"][stage] = v_model.strip()
+                cfg["stage_configs"][stage]["model"] = v_model.strip()
+            v_fmt = source_map.get(f"LLM_API_FORMAT_{su}")
+            if v_fmt is not None and v_fmt != "":
+                cfg["stage_configs"][stage]["api_format"] = normalize_api_format(v_fmt)
+        # Bidirectional compatibility between stage_models and stage_configs[stage]["model"]
+        sc_model = str(cfg["stage_configs"][stage].get("model") or "").strip()
+        sm_model = str(cfg["stage_models"].get(stage) or "").strip()
+        if sc_model and not sm_model:
+            cfg["stage_models"][stage] = sc_model
+        elif sm_model and not sc_model:
+            cfg["stage_configs"][stage]["model"] = sm_model
 
     return cfg
 
 
 _SESSION_SECRETS: dict[str, str] = {}
+_SESSION_STAGE_SECRETS: dict[str, str] = {}
 _ENC_PREFIX = "enc:"
 
 
@@ -266,9 +324,34 @@ def _load_file_config_decoded() -> dict[str, Any]:
         for sk in ("llm_api_key", "semantic_api_key"):
             if isinstance(raw.get(sk), str) and raw[sk].startswith(_ENC_PREFIX):
                 raw[sk] = _decrypt_local_secret(raw[sk])
+        sc_raw = raw.get("stage_configs")
+        if isinstance(sc_raw, dict):
+            for s in STAGES:
+                item = sc_raw.get(s)
+                if isinstance(item, dict) and isinstance(item.get("api_key"), str):
+                    if item["api_key"].startswith(_ENC_PREFIX):
+                        item["api_key"] = _decrypt_local_secret(item["api_key"])
         return raw
     except Exception:
         return {}
+
+
+def validate_stage_configs_keys(primary_url: str, stage_configs: dict[str, Any]) -> None:
+    """Reject cross-origin stage endpoints that lack an explicit stage API key."""
+    primary_origin = _url_origin(primary_url)
+    for stage in STAGES:
+        item = (stage_configs or {}).get(stage)
+        if not isinstance(item, dict):
+            continue
+        stage_url = str(item.get("base_url") or "").strip()
+        if not stage_url:
+            continue
+        if _url_origin(stage_url) != primary_origin:
+            has_key = bool(str(item.get("api_key") or "").strip() or item.get("api_key_encrypted") or item.get("has_api_key"))
+            if not has_key:
+                raise ValueError(
+                    f"阶段 {stage} 配置了独立接口地址，请同时填写该阶段的 API Key（避免误将主密钥发送到其他服务商）"
+                )
 
 
 def save_config(patch: dict[str, Any]) -> dict[str, Any]:
@@ -298,10 +381,49 @@ def save_config(patch: dict[str, Any]) -> dict[str, Any]:
             continue
         if k == "stage_models" and isinstance(v, dict):
             merged = dict(current.get("stage_models") or {s: "" for s in STAGES})
+            merged_sc = dict(current.get("stage_configs") or {})
             for s in STAGES:
                 if s in v:
-                    merged[s] = str(v[s] or "").strip()
+                    m_val = str(v[s] or "").strip()
+                    merged[s] = m_val
+                    existing_item = dict(merged_sc.get(s) or {"base_url": "", "api_key": "", "model": "", "api_format": ""})
+                    if "stage_configs" not in patch:
+                        existing_item["model"] = m_val
+                    merged_sc[s] = existing_item
             current["stage_models"] = merged
+            current["stage_configs"] = merged_sc
+        elif k == "stage_configs" and isinstance(v, dict):
+            merged_sc = dict(current.get("stage_configs") or {})
+            merged_sm = dict(current.get("stage_models") or {s: "" for s in STAGES})
+            for s in STAGES:
+                sv = v.get(s)
+                if not isinstance(sv, dict):
+                    continue
+                cur_item = dict(merged_sc.get(s) or {"base_url": "", "api_key": "", "model": "", "api_format": ""})
+                if "base_url" in sv:
+                    cur_item["base_url"] = str(sv.get("base_url") or "").strip()
+                if "model" in sv:
+                    m_val = str(sv.get("model") or "").strip()
+                    cur_item["model"] = m_val
+                    merged_sm[s] = m_val
+                if "api_format" in sv:
+                    fmt_raw = str(sv.get("api_format") or "").strip()
+                    cur_item["api_format"] = normalize_api_format(fmt_raw) if fmt_raw else ""
+                raw_skey = sv.get("api_key")
+                if raw_skey is not None and str(raw_skey).strip() != "":
+                    secret_val = str(raw_skey).strip()
+                    if session_only:
+                        _SESSION_STAGE_SECRETS[s] = secret_val
+                        cur_item.pop("api_key", None)
+                    else:
+                        _SESSION_STAGE_SECRETS.pop(s, None)
+                        cur_item["api_key"] = _encrypt_local_secret(secret_val)
+                if sv.get("clear_api_key"):
+                    _SESSION_STAGE_SECRETS.pop(s, None)
+                    cur_item["api_key"] = ""
+                merged_sc[s] = cur_item
+            current["stage_configs"] = merged_sc
+            current["stage_models"] = merged_sm
         elif k == "sources_enabled" and isinstance(v, dict):
             merged = dict(DEFAULTS["sources_enabled"])
             merged.update(current.get("sources_enabled") or {})
@@ -331,6 +453,27 @@ def save_config(patch: dict[str, Any]) -> dict[str, Any]:
         if isinstance(val, str) and val and not val.startswith(_ENC_PREFIX):
             current[sk] = _encrypt_local_secret(val)
 
+    eff_primary_url = str(current.get("llm_base_url") or "")
+    for env_key in ("LLM_BASE_URL", "OPENAI_BASE_URL"):
+        ev = _env(env_key)
+        if ev:
+            eff_primary_url = ev
+            break
+    sc_for_check: dict[str, dict[str, Any]] = {}
+    sc_cur = current.get("stage_configs") or {}
+    for s in STAGES:
+        item = dict(sc_cur.get(s) or {}) if isinstance(sc_cur, dict) and isinstance(sc_cur.get(s), dict) else {}
+        if isinstance(item.get("api_key"), str) and item["api_key"] and not item["api_key"].startswith(_ENC_PREFIX):
+            item["api_key"] = _encrypt_local_secret(item["api_key"])
+            sc_cur[s] = item
+        env_surl = _env(f"LLM_BASE_URL_{s.upper()}")
+        env_skey = _env(f"LLM_API_KEY_{s.upper()}")
+        sc_for_check[s] = {
+            "base_url": env_surl or str(item.get("base_url") or "").strip(),
+            "has_api_key": bool(env_skey or _SESSION_STAGE_SECRETS.get(s) or str(item.get("api_key") or "").strip()),
+        }
+    validate_stage_configs_keys(eff_primary_url, sc_for_check)
+
     cfg_path.write_text(json.dumps(current, ensure_ascii=False, indent=2), "utf-8")
     try:
         os.chmod(cfg_path, 0o600)
@@ -339,22 +482,79 @@ def save_config(patch: dict[str, Any]) -> dict[str, Any]:
     return load_config()
 
 
-def llm_ready(cfg: dict[str, Any] | None = None) -> bool:
+def resolve_stage_llm_config(stage: str, cfg: dict[str, Any] | None = None) -> dict[str, str]:
+    """Resolve effective (base_url, api_key, model, api_format) for a stage.
+
+    Cross-origin stage URLs never fall back to the primary API key to prevent credential leakage.
+    """
     c = cfg if cfg is not None else load_config()
-    return bool(str(c.get("llm_base_url") or "").strip() and str(c.get("llm_api_key") or "").strip())
+    primary_url = str(c.get("llm_base_url") or "").strip().rstrip("/")
+    primary_key = str(c.get("llm_api_key") or "").strip()
+    primary_model = str(c.get("llm_model") or "deepseek-chat").strip()
+    primary_fmt = normalize_api_format(c.get("llm_api_format"))
+    if stage not in STAGES:
+        return {
+            "base_url": primary_url,
+            "api_key": primary_key,
+            "model": primary_model,
+            "api_format": primary_fmt,
+        }
+
+    st_all = c.get("stage_configs") or {}
+    st = st_all.get(stage) if isinstance(st_all, dict) and isinstance(st_all.get(stage), dict) else {}
+    stage_url = str(st.get("base_url") or "").strip().rstrip("/")
+    stage_key = str(st.get("api_key") or "").strip()
+    stage_model = str(st.get("model") or "").strip() or str((c.get("stage_models") or {}).get(stage) or "").strip()
+    stage_fmt_raw = str(st.get("api_format") or "").strip()
+
+    eff_url = stage_url or primary_url
+    if stage_url and _url_origin(stage_url) != _url_origin(primary_url):
+        eff_key = stage_key
+    else:
+        eff_key = stage_key or primary_key
+    eff_model = stage_model or primary_model
+    eff_fmt = normalize_api_format(stage_fmt_raw) if stage_fmt_raw else primary_fmt
+    return {
+        "base_url": eff_url,
+        "api_key": eff_key,
+        "model": eff_model,
+        "api_format": eff_fmt,
+    }
+
+
+def llm_ready(cfg: dict[str, Any] | None = None, stage: str | None = None) -> bool:
+    c = cfg if cfg is not None else load_config()
+    if stage is not None:
+        resolved = resolve_stage_llm_config(stage, c)
+        return bool(resolved["base_url"] and resolved["api_key"])
+    if bool(str(c.get("llm_base_url") or "").strip() and str(c.get("llm_api_key") or "").strip()):
+        return True
+    return any(
+        bool(r["base_url"] and r["api_key"])
+        for r in (resolve_stage_llm_config(s, c) for s in STAGES)
+    )
 
 
 def resolve_stage_model(stage: str, cfg: dict[str, Any] | None = None) -> str:
-    c = cfg if cfg is not None else load_config()
-    override = (c.get("stage_models") or {}).get(stage, "").strip()
-    return override or str(c.get("llm_model") or "deepseek-chat").strip()
+    return resolve_stage_llm_config(stage, cfg)["model"]
 
 
 def masked_config() -> dict[str, Any]:
     cfg = load_config()
-    safe = {k: v for k, v in cfg.items() if "key" not in k}
+    safe = {k: v for k, v in cfg.items() if "key" not in k and k != "stage_configs"}
+    sc_raw = cfg.get("stage_configs") or {}
+    safe["stage_configs"] = {
+        s: {
+            "base_url": str((sc_raw.get(s) or {}).get("base_url") or ""),
+            "model": str((sc_raw.get(s) or {}).get("model") or (cfg.get("stage_models") or {}).get(s) or ""),
+            "api_format": str((sc_raw.get(s) or {}).get("api_format") or ""),
+            "has_api_key": bool((sc_raw.get(s) or {}).get("api_key")),
+        }
+        for s in STAGES
+    }
     safe["has_api_key"] = bool(cfg.get("llm_api_key"))
     safe["has_semantic_key"] = bool(cfg.get("semantic_api_key"))
+    safe["effective_mode"] = "local"
     safe["llm_ready"] = llm_ready(cfg)
     safe["degree_profiles"] = DEGREE_PROFILES
     safe["doc_types"] = DOC_TYPES
@@ -439,11 +639,31 @@ def get_cookie_secure() -> bool:
     return get_bool_env("COOKIE_SECURE", False)
 
 
+DEFAULT_PLATFORM_MODEL_ALIAS = "文枢智能引擎"
+
+
+def get_platform_model_alias() -> str:
+    return (_env("PLATFORM_MODEL_ALIAS") or DEFAULT_PLATFORM_MODEL_ALIAS).strip() or DEFAULT_PLATFORM_MODEL_ALIAS
+
+
+def get_enable_openapi_docs() -> bool:
+    return (_env("ENABLE_OPENAPI_DOCS") or "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+def get_llm_run_rate_limit_per_hour() -> int:
+    raw = (_env("LLM_RUN_RATE_LIMIT_PER_HOUR") or "").strip()
+    try:
+        return max(1, min(200, int(raw))) if raw else 12
+    except ValueError:
+        return 12
+
+
 def get_cors_origins() -> list[str]:
     raw = (_env("CORS_ORIGINS") or "").strip()
     if not raw:
         return []
-    return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    # Reject wildcard origins because credentials are enabled on API routes.
+    return [o.strip().rstrip("/") for o in raw.split(",") if o.strip() and o.strip() != "*"]
 
 
 def get_admin_bootstrap() -> tuple[str, str, str]:
@@ -508,6 +728,7 @@ def get_model_pricing() -> dict[str, dict[str, float]]:
 def get_platform_llm_config() -> dict[str, Any]:
     """Return platform-level LLM config (never polluted by personal web user overrides)."""
     cfg = load_config()
+    sc_raw = cfg.get("stage_configs") or {}
     return {
         "llm_base_url": str(cfg.get("llm_base_url") or "").strip(),
         "llm_api_key": str(cfg.get("llm_api_key") or "").strip(),
@@ -516,6 +737,15 @@ def get_platform_llm_config() -> dict[str, Any]:
         "llm_timeout": int(cfg.get("llm_timeout") or 120),
         "llm_max_concurrency": int(cfg.get("llm_max_concurrency") or 3),
         "stage_models": dict(cfg.get("stage_models") or {s: "" for s in STAGES}),
+        "stage_configs": {
+            s: {
+                "base_url": str((sc_raw.get(s) or {}).get("base_url") or "").strip(),
+                "api_key": str((sc_raw.get(s) or {}).get("api_key") or "").strip(),
+                "model": str((sc_raw.get(s) or {}).get("model") or "").strip(),
+                "api_format": str((sc_raw.get(s) or {}).get("api_format") or "").strip(),
+            }
+            for s in STAGES
+        },
     }
 
 

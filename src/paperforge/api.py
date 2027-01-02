@@ -30,7 +30,7 @@ from .config import (
     get_admin_bootstrap,
     get_cors_origins,
     get_deploy_mode,
-    get_platform_llm_config,
+    get_enable_openapi_docs,
     get_redis_url,
     is_web_mode,
     llm_ready,
@@ -113,7 +113,15 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="文枢 · 多智能体协同科研写作工作台", version=__version__, lifespan=lifespan)
+_hide_docs = is_web_mode() and not get_enable_openapi_docs()
+app = FastAPI(
+    title="文枢 · 多智能体协同科研写作工作台",
+    version=__version__,
+    lifespan=lifespan,
+    docs_url=None if _hide_docs else "/docs",
+    redoc_url=None if _hide_docs else "/redoc",
+    openapi_url=None if _hide_docs else "/openapi.json",
+)
 
 _origins = get_cors_origins()
 if _origins:
@@ -151,8 +159,10 @@ async def _unhandled_error(_: Request, exc: Exception):
 
 @app.middleware("http")
 async def _security_and_cache_middleware(request: Request, call_next):
-    resp = await call_next(request)
     path = request.url.path
+    if is_web_mode() and not get_enable_openapi_docs() and path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+    resp = await call_next(request)
     if path == "/" or path.endswith((".html", ".js", ".css")):
         resp.headers["Cache-Control"] = "no-store"
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -190,7 +200,7 @@ def health():
     payload = {
         "version": __version__,
         "deploy_mode": get_deploy_mode(),
-        "llm_ready": llm_ready(get_platform_llm_config()) if is_web_mode() else llm_ready(),
+        "llm_ready": llm_ready(billing.get_effective_platform_llm_config()) if is_web_mode() else llm_ready(),
         "db": db_ok,
         **({"redis": redis_ok} if redis_ok is not None else {}),
     }
@@ -220,7 +230,7 @@ def meta(request: Request):
 @app.get("/api/v1/config")
 def get_config(user: auth.AuthUser = Depends(auth.get_current_user)):
     if is_web_mode():
-        return ok(billing.masked_user_llm_config(user.id))
+        return ok(billing.masked_user_llm_config(user.id, is_admin=(user.role == "admin")))
     return ok(masked_config())
 
 
@@ -234,7 +244,10 @@ def put_config(
             405,
             "Web 模式下平台默认模型由服务端环境变量管理，个人模型与 BYOK 密钥请通过 /api/v1/me/llm-config 配置",
         )
-    save_config(payload)
+    try:
+        save_config(payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return ok(masked_config())
 
 

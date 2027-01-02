@@ -6,16 +6,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from .. import (
     auth,
     billing,
+    llm,
     storage,
 )
 from ..blob import blob_store
+from ..config import STAGES, _url_origin, normalize_api_format, resolve_stage_llm_config
 from ..models import (
     AdminCreditAdjustPayload,
+    AdminPlatformLLMTestPayload,
+    AdminPlatformLLMUpdatePayload,
     AdminSettingsUpdatePayload,
     AdminUserStatusPayload,
     RedeemCodeCreatePayload,
 )
-from .deps import ok
+from .deps import _sanitize_web_error, ok
 
 router = APIRouter()
 
@@ -25,6 +29,7 @@ def admin_stats(_: auth.AuthUser = Depends(auth.require_admin)):
     return ok({
         **storage.list_user_stats(),
         "settings": billing.get_admin_settings_view(),
+        "platform_engine": billing.get_admin_platform_engine_view(),
     })
 
 
@@ -42,6 +47,85 @@ def admin_update_settings(
     if updates:
         storage.upsert_system_settings(updates, updated_by=admin.email)
     return ok(billing.get_admin_settings_view())
+
+
+@router.get("/api/v1/admin/platform-llm")
+def admin_get_platform_llm(_: auth.AuthUser = Depends(auth.require_admin)):
+    return ok(billing.get_admin_platform_llm_config_view())
+
+
+@router.put("/api/v1/admin/platform-llm")
+def admin_update_platform_llm(
+    body: AdminPlatformLLMUpdatePayload,
+    admin: auth.AuthUser = Depends(auth.require_admin),
+):
+    payload = body.model_dump(exclude_none=True)
+    if "stage_configs" in payload and body.stage_configs:
+        payload["stage_configs"] = {
+            s: item.model_dump()
+            for s, item in body.stage_configs.items()
+            if s in STAGES
+        }
+    try:
+        res = billing.save_admin_platform_llm_config(payload, updated_by=admin.email)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return ok(res)
+
+
+@router.post("/api/v1/admin/platform-llm/test")
+async def admin_test_platform_llm(
+    body: AdminPlatformLLMTestPayload,
+    _: auth.AuthUser = Depends(auth.require_admin),
+):
+    test_stage = (body.stage or "").strip().lower()
+    if test_stage and test_stage not in STAGES:
+        raise HTTPException(400, f"无效的阶段名称：{test_stage}")
+
+    saved = billing.get_effective_platform_llm_config()
+    primary_url = str(saved.get("llm_base_url") or "").strip()
+    primary_key = str(saved.get("llm_api_key") or "").strip()
+    primary_model = str(saved.get("llm_model") or "deepseek-chat").strip()
+    primary_fmt = normalize_api_format(saved.get("llm_api_format"))
+
+    if test_stage:
+        st_saved = (saved.get("stage_configs") or {}).get(test_stage) or {}
+        st_url_raw = body.base_url.strip() or str(st_saved.get("base_url") or "").strip()
+        base_url = st_url_raw or primary_url
+        api_key = body.api_key.strip() or str(st_saved.get("api_key") or "").strip()
+        if not api_key and primary_key:
+            if not st_url_raw or _url_origin(st_url_raw) == _url_origin(primary_url):
+                api_key = primary_key
+        if not base_url or not api_key:
+            raise HTTPException(400, f"阶段 {test_stage} 缺少 API Base URL 或独立 API Key（独立地址不复用主密钥）")
+        eff_model = (body.llm_model.strip() or str(st_saved.get("model") or "") or str((saved.get("stage_models") or {}).get(test_stage) or "") or primary_model).strip()
+        fmt_raw = (body.api_format.strip() or str(st_saved.get("api_format") or "")).strip()
+        eff_fmt = normalize_api_format(fmt_raw) if fmt_raw else primary_fmt
+    else:
+        base_url = (body.base_url.strip() or primary_url).strip()
+        api_key = (body.api_key.strip() or primary_key).strip()
+        if not base_url or not api_key:
+            raise HTTPException(400, "请先填写平台主接口 Base URL 与 API Key")
+        eff_model = (body.llm_model.strip() or primary_model).strip()
+        eff_fmt = normalize_api_format(body.api_format.strip() or primary_fmt)
+
+    cfg = {
+        "llm_base_url": base_url,
+        "llm_api_key": api_key,
+        "llm_model": eff_model,
+        "llm_api_format": eff_fmt,
+        "llm_timeout": 20,
+        "llm_max_concurrency": 1,
+        "stage_models": {},
+        "stage_configs": {},
+    }
+    resolved = resolve_stage_llm_config("__primary__", cfg)
+    try:
+        client = llm.AsyncLLMClient(cfg)
+        result = await client.test_connection(model=resolved["model"])
+    except llm.LLMError as exc:
+        raise HTTPException(502, _sanitize_web_error(exc)) from exc
+    return ok({**result, "stage": test_stage})
 
 
 @router.get("/api/v1/admin/users")

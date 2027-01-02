@@ -1,13 +1,16 @@
-/* 文枢 v2.6.2 — 克制、低干扰的零依赖交互与动效脚本 */
+/* 文枢 — 零依赖交互与动效引擎 */
 (() => {
   'use strict';
 
   const reduceQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
-  let isReduced = () => !!(reduceQuery && reduceQuery.matches);
+  const isReduced = () => !!(reduceQuery && reduceQuery.matches);
+  const finePointerQuery = window.matchMedia ? window.matchMedia('(hover: hover) and (pointer: fine)') : null;
+  const isFinePointer = () => !!(finePointerQuery && finePointerQuery.matches);
   const THEME_KEY = 'pf_theme';
-  const SPOTLIGHT_SEL = '.card, .welcome-card, .feat, .stage-card, .metric, .stat-tile';
-  const PROXIMITY = 72;
-  const SMOOTHING = 0.22;
+  const SPOTLIGHT_SEL = '.card, .welcome-card, .auth-card, .feat, .stage-card, .metric, .stat-tile';
+  const TILT_SEL = '.feat, .auth-card';
+  const PROXIMITY = 80;
+  const SMOOTHING = 0.24;
 
   /* ================================================================ 1. Theme Switcher */
   function applyTheme(theme) {
@@ -15,8 +18,13 @@
     document.documentElement.dataset.theme = t;
     const btn = document.getElementById('btnThemeToggle');
     if (btn) {
-      btn.textContent = t === 'light' ? '🌙' : '☀';
-      btn.title = t === 'light' ? '切换深色主题' : '切换浅色主题';
+      const ico = btn.querySelector('.tb-ico');
+      const lbl = btn.querySelector('.tb-lbl');
+      const iconText = t === 'light' ? '🌙' : '☀';
+      if (ico) ico.textContent = iconText;
+      else btn.textContent = iconText;
+      if (lbl) lbl.textContent = t === 'light' ? '暗黑主题' : '暖白主题';
+      btn.title = t === 'light' ? '切换曜石暗黑主题' : '切换书斋暖白主题';
       btn.setAttribute('aria-label', btn.title);
     }
     try { localStorage.setItem(THEME_KEY, t); } catch {}
@@ -36,65 +44,175 @@
     }
   }
 
-  /* ================================================================ 2. Subtle Pointer Spotlight (Desktop Mouse Only) */
+  /* ================================================================ 2. Mobile Topbar "更多" Menu */
+  function initTopbarMenu() {
+    const btn = document.getElementById('btnTopbarMore');
+    const menu = document.getElementById('topbarActions');
+    if (!btn || !menu) return;
+    const setOpen = (open) => {
+      menu.classList.toggle('is-mobile-open', !!open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setOpen(!menu.classList.contains('is-mobile-open'));
+    });
+    menu.addEventListener('click', (e) => {
+      if (e.target.closest('button')) setOpen(false);
+    });
+    document.addEventListener('click', (e) => {
+      if (!menu.contains(e.target) && e.target !== btn) setOpen(false);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    });
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 640) setOpen(false);
+    }, { passive: true });
+  }
+
+  /* ================================================================ 3. Lerp Spotlight + Proximity Glow + Aurora Parallax + Tilt */
   let pointerX = -9999;
   let pointerY = -9999;
   let smoothX = -9999;
   let smoothY = -9999;
+  let flare = 0;
   let rafRunning = false;
   let lastMoveTime = 0;
 
   function tickPointerFX() {
-    if (isReduced()) { rafRunning = false; return; }
     const dx = pointerX - smoothX;
     const dy = pointerY - smoothY;
     smoothX += dx * SMOOTHING;
     smoothY += dy * SMOOTHING;
+    flare *= 0.86;
+
+    if (!isReduced() && pointerX >= 0) {
+      const ratio = (smoothX / Math.max(1, window.innerWidth) - 0.5) * 68;
+      document.documentElement.style.setProperty('--aurora-x', `${ratio.toFixed(1)}px`);
+    }
 
     const cards = document.querySelectorAll(SPOTLIGHT_SEL);
     cards.forEach((el) => {
       if (el.offsetParent === null) return;
       const r = el.getBoundingClientRect();
       if (r.bottom < -PROXIMITY || r.top > window.innerHeight + PROXIMITY) return;
+
       const cx = Math.max(r.left, Math.min(smoothX, r.right));
       const cy = Math.max(r.top, Math.min(smoothY, r.bottom));
       const dist = Math.hypot(smoothX - cx, smoothY - cy);
       const inside = dist === 0;
+
       if (inside || dist <= PROXIMITY) {
         el.style.setProperty('--mx', `${(smoothX - r.left).toFixed(1)}px`);
         el.style.setProperty('--my', `${(smoothY - r.top).toFixed(1)}px`);
-        const proxAlpha = inside ? 0.55 : Math.max(0, 1 - dist / PROXIMITY) * 0.35;
+        const proxAlpha = inside ? 0.72 : Math.max(0, 1 - dist / PROXIMITY) * 0.52;
         el.style.setProperty('--b-alpha', proxAlpha.toFixed(3));
-        el.style.setProperty('--spot-alpha', inside ? '0.65' : '0');
+        el.style.setProperty('--spot-alpha', inside ? '1' : '0');
+        el.style.setProperty('--flare', inside ? flare.toFixed(3) : '0');
       } else {
         el.style.setProperty('--b-alpha', '0');
         el.style.setProperty('--spot-alpha', '0');
+        el.style.setProperty('--flare', '0');
       }
     });
 
-    const stillMoving = Math.abs(dx) > 0.4 || Math.abs(dy) > 0.4 || (performance.now() - lastMoveTime < 90);
+    const stillMoving = Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35 || flare > 0.02 || (performance.now() - lastMoveTime < 120);
     if (stillMoving) requestAnimationFrame(tickPointerFX);
     else rafRunning = false;
   }
 
-  const finePointerQuery = window.matchMedia ? window.matchMedia('(hover: hover) and (pointer: fine)') : null;
-  const isFinePointer = () => !!(finePointerQuery && finePointerQuery.matches);
+  function kickFX() {
+    if (!rafRunning) {
+      rafRunning = true;
+      requestAnimationFrame(tickPointerFX);
+    }
+  }
 
   function initPointerFX() {
     document.addEventListener('pointermove', (e) => {
-      if (e.pointerType !== 'mouse' || !isFinePointer() || isReduced()) return;
+      if (e.pointerType !== 'mouse' || !isFinePointer()) return;
       if (smoothX < -5000) { smoothX = e.clientX; smoothY = e.clientY; }
       pointerX = e.clientX;
       pointerY = e.clientY;
       lastMoveTime = performance.now();
-      if (!rafRunning) {
-        rafRunning = true;
-        requestAnimationFrame(tickPointerFX);
+      kickFX();
+
+      if (!isReduced()) {
+        const tiltEl = e.target?.closest?.(TILT_SEL);
+        if (tiltEl) {
+          const r = tiltEl.getBoundingClientRect();
+          const px = (e.clientX - r.left) / Math.max(1, r.width) - 0.5;
+          const py = (e.clientY - r.top) / Math.max(1, r.height) - 0.5;
+          const maxDeg = tiltEl.classList.contains('auth-card') ? 2.4 : 3.6;
+          tiltEl.style.transform = `perspective(900px) rotateX(${(-py * maxDeg * 2).toFixed(2)}deg) rotateY(${(px * maxDeg * 2).toFixed(2)}deg) translateZ(2px)`;
+        }
       }
+    }, { passive: true });
+
+    document.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse' || !isFinePointer() || isReduced()) return;
+      flare = 1.0;
+      lastMoveTime = performance.now();
+      kickFX();
+    }, { passive: true });
+
+    if (!isReduced()) {
+      document.addEventListener('pointerout', (e) => {
+        const tiltEl = e.target?.closest?.(TILT_SEL);
+        if (!tiltEl) return;
+        const to = e.relatedTarget;
+        if (!to || !tiltEl.contains(to)) tiltEl.style.transform = '';
+      }, { passive: true });
+    }
+  }
+
+  /* ================================================================ 4. BlurText Hero Titles */
+  function initBlurText() {
+    if (isReduced()) return;
+    document.querySelectorAll('#welcomeView h1').forEach((el) => {
+      if (el.dataset.blurApplied) return;
+      const text = (el.textContent || '').trim();
+      if (!text) return;
+      el.dataset.blurApplied = '1';
+      el.setAttribute('aria-label', text);
+      el.textContent = '';
+      [...text].forEach((ch, idx) => {
+        const span = document.createElement('span');
+        span.className = 'blur-seg';
+        span.textContent = ch === ' ' ? '\u00A0' : ch;
+        span.style.animationDelay = `${Math.min(idx * 42, 420)}ms`;
+        span.setAttribute('aria-hidden', 'true');
+        el.appendChild(span);
+      });
+    });
+  }
+
+  /* ================================================================ 5. ClickSpark on Primary CTAs */
+  function spawnSparks(x, y) {
+    const count = 8;
+    for (let i = 0; i < count; i++) {
+      const sp = document.createElement('span');
+      sp.className = 'click-spark';
+      sp.style.left = `${x}px`;
+      sp.style.top = `${y}px`;
+      sp.style.setProperty('--ang', `${i * (360 / count) + 12}deg`);
+      document.body.appendChild(sp);
+      setTimeout(() => sp.remove(), 340);
+    }
+  }
+
+  function initClickSpark() {
+    if (isReduced()) return;
+    document.addEventListener('click', (e) => {
+      const btn = e.target?.closest?.('.btn-primary');
+      if (!btn || btn.disabled) return;
+      if (e.clientX === 0 && e.clientY === 0) return;
+      spawnSparks(e.clientX, e.clientY);
     }, { passive: true });
   }
 
-  /* ================================================================ 3. Context Meter Progress Bar */
+  /* ================================================================ 6. Context Meter Progress Bar */
   function syncContextMeter() {
     const card = document.getElementById('projectSummary');
     if (!card || card.classList.contains('hidden')) return;
@@ -123,7 +241,7 @@
     new MutationObserver(syncContextMeter).observe(card, { childList: true, attributes: true, attributeFilter: ['class'] });
   }
 
-  /* ================================================================ 4. Sliding Tab Gliders */
+  /* ================================================================ 7. Spring Sliding Tab Gliders */
   function ensureGlider(container) {
     if (!container) return null;
     let glider = container.querySelector(':scope > .tab-glider');
@@ -154,26 +272,24 @@
   function syncAllGliders() {
     syncGlider(document.getElementById('mainTabs'), '.tab.active');
     syncGlider(document.querySelector('.auth-tabs'), '.auth-tab.active');
-    syncGlider(document.getElementById('qcCaseTabs'), '.seg-tab.active');
-    syncGlider(document.getElementById('qcViewTabs'), '.seg-tab.active');
   }
 
   function initGliders() {
     syncAllGliders();
     document.addEventListener('click', (e) => {
-      if (e.target.closest?.('.tab, .auth-tab, .seg-tab')) requestAnimationFrame(syncAllGliders);
+      if (e.target.closest?.('.tab, .auth-tab')) requestAnimationFrame(syncAllGliders);
     });
     window.addEventListener('resize', () => requestAnimationFrame(syncAllGliders), { passive: true });
     window.addEventListener('orientationchange', () => setTimeout(() => requestAnimationFrame(syncAllGliders), 120), { passive: true });
     window.addEventListener('pf:ui-updated', () => requestAnimationFrame(syncAllGliders));
     const mo = new MutationObserver(() => requestAnimationFrame(syncAllGliders));
-    ['workspaceView', 'authView', 'appLayout', 'authSheetModal'].forEach((id) => {
+    ['workspaceView', 'authView', 'appLayout'].forEach((id) => {
       const el = document.getElementById(id);
       if (el) mo.observe(el, { attributes: true, attributeFilter: ['class'] });
     });
   }
 
-  /* ================================================================ 5. Console Running State */
+  /* ================================================================ 8. Console Scan Beam */
   function initConsoleBeam() {
     const dot = document.getElementById('consoleDot');
     const wrap = document.getElementById('consoleWrap');
@@ -183,7 +299,27 @@
     new MutationObserver(sync).observe(dot, { attributes: true, attributeFilter: ['class'] });
   }
 
-  /* ================================================================ 6. Landing Scroll Reveal (Gentle Fade) */
+  /* ================================================================ 9. Landing Scroll Reveal, Counter, Typing & Scanner */
+  function animateCounter(el) {
+    if (el.dataset.counted) return;
+    el.dataset.counted = '1';
+    const target = Number(el.dataset.count) || 0;
+    if (target === 0 || isReduced()) {
+      el.textContent = String(target);
+      return;
+    }
+    const duration = 900;
+    const t0 = performance.now();
+    function step(now) {
+      const p = Math.min(1, (now - t0) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      el.textContent = String(Math.round(target * eased));
+      if (p < 1) requestAnimationFrame(step);
+      else el.textContent = String(target);
+    }
+    requestAnimationFrame(step);
+  }
+
   function initScrollReveal() {
     const items = document.querySelectorAll('[data-reveal]');
     if (!items.length) return;
@@ -195,31 +331,139 @@
       entries.forEach((entry) => {
         if (entry.isIntersecting) {
           entry.target.classList.add('is-revealed');
+          entry.target.querySelectorAll('[data-count]').forEach(animateCounter);
           io.unobserve(entry.target);
         }
       });
-    }, { threshold: 0.1 });
+    }, { threshold: 0.14 });
     items.forEach((el) => io.observe(el));
   }
 
-  /* ================================================================ 7. Auth Sheet Shortcuts */
+  function initHeroTyping() {
+    const el = document.getElementById('heroTypingText');
+    if (!el || isReduced()) return;
+    const samples = [
+      '大语言模型驱动的文献综述质量评估与引用忠实度研究',
+      '数字化转型对制造业企业绿色创新绩效的影响机制分析',
+      '基于多模态注意力融合的低空无人机目标检测算法设计',
+    ];
+    let si = 0;
+    let ci = samples[0].length;
+    let deleting = true;
+
+    function loop() {
+      const full = samples[si];
+      if (deleting) {
+        ci -= 1;
+        el.textContent = full.slice(0, Math.max(0, ci));
+        if (ci <= 0) {
+          deleting = false;
+          si = (si + 1) % samples.length;
+          setTimeout(loop, 360);
+          return;
+        }
+        setTimeout(loop, 28);
+      } else {
+        ci += 1;
+        el.textContent = full.slice(0, ci);
+        if (ci >= full.length) {
+          deleting = true;
+          setTimeout(loop, 2400);
+          return;
+        }
+        setTimeout(loop, 56);
+      }
+    }
+    setTimeout(loop, 2200);
+  }
+
+  function initScannerStage() {
+    const stage = document.getElementById('scannerStage');
+    const range = document.getElementById('scannerRange');
+    if (!stage || !range) return;
+    let userActive = false;
+    let dir = 1;
+    let pos = 50;
+
+    const setPos = (val) => {
+      pos = Math.max(8, Math.min(92, val));
+      stage.style.setProperty('--scan-pos', `${pos.toFixed(1)}%`);
+      range.value = String(Math.round(pos));
+      const readout = document.getElementById('scannerReadout');
+      if (readout) {
+        const before = Math.round(pos);
+        readout.textContent = `当前：优化前 ${before}% / 优化后 ${100 - before}%`;
+      }
+    };
+
+    range.addEventListener('input', () => {
+      userActive = true;
+      setPos(Number(range.value) || 50);
+    });
+    stage.addEventListener('pointerenter', () => { userActive = true; });
+    stage.addEventListener('pointerleave', () => { userActive = false; });
+    stage.addEventListener('focusin', () => { userActive = true; });
+    stage.addEventListener('focusout', () => { userActive = false; });
+    document.querySelectorAll('[data-scan-preset]').forEach((b) => {
+      b.addEventListener('click', () => {
+        userActive = true;
+        setPos(Number(b.dataset.scanPreset) || 50);
+      });
+    });
+
+    if (!isReduced()) {
+      let last = performance.now();
+      const auto = (now) => {
+        const dt = Math.min(0.1, (now - last) / 1000);
+        last = now;
+        const authView = document.getElementById('authView');
+        if (!userActive && authView && !authView.classList.contains('hidden')) {
+          pos += dir * dt * 11;
+          if (pos >= 76) dir = -1;
+          if (pos <= 24) dir = 1;
+          setPos(pos);
+        }
+        requestAnimationFrame(auto);
+      };
+      requestAnimationFrame(auto);
+    }
+  }
+
   function initAuthFocusLinks() {
     document.addEventListener('click', (e) => {
       const trigger = e.target?.closest?.('[data-focus-auth]');
       if (!trigger) return;
-      const mode = trigger.dataset.focusAuth === 'register' ? 'register' : 'login';
-      window.dispatchEvent(new CustomEvent('pf:open-auth', { detail: { mode } }));
+      const mode = trigger.dataset.focusAuth;
+      const tab = mode === 'register'
+        ? document.getElementById('authTabRegister')
+        : document.getElementById('authTabLogin');
+      if (tab && !tab.classList.contains('hidden')) tab.click();
+      document.getElementById('authCard')?.scrollIntoView({
+        behavior: isReduced() ? 'auto' : 'smooth',
+        block: 'center',
+      });
+      setTimeout(() => {
+        const input = mode === 'register'
+          ? document.getElementById('regEmail')
+          : document.getElementById('loginEmail');
+        if (input && input.offsetParent !== null) input.focus({ preventScroll: true });
+      }, isReduced() ? 0 : 420);
     });
   }
 
   /* ================================================================ Boot */
   function boot() {
     initTheme();
+    initTopbarMenu();
     initPointerFX();
+    initBlurText();
+    initClickSpark();
     initContextMeter();
     initGliders();
     initConsoleBeam();
     initScrollReveal();
+    initHeroTyping();
+    initScannerStage();
     initAuthFocusLinks();
     setTimeout(syncAllGliders, 60);
   }

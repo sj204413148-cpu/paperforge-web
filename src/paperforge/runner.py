@@ -24,9 +24,10 @@ from .config import (
     is_web_mode,
     llm_ready,
     normalize_api_format,
+    resolve_stage_llm_config,
 )
 from .event_bus import event_bus
-from .llm import AsyncLLMClient, LLMError, LLMResult, sanitize_error_message
+from .llm import AsyncLLMClient, LLMError, LLMResult, is_abnormal_finish_reason, sanitize_error_message
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +107,17 @@ def get_job(pid: str) -> dict[str, Any] | None:
     return storage.get_latest_project_job(pid)
 
 
+def sanitize_job_for_client(job: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Strip internal underscore-prefixed options (such as _auth_snapshot) from API responses."""
+    if not job:
+        return job
+    safe = dict(job)
+    opts = safe.get("options")
+    if isinstance(opts, dict):
+        safe["options"] = {k: v for k, v in opts.items() if not str(k).startswith("_")}
+    return safe
+
+
 def get_job_by_id(job_id: str) -> dict[str, Any] | None:
     rec = storage.get_job(job_id)
     if rec:
@@ -157,22 +169,30 @@ async def start_job(
 
         cfg, billing_mode = billing.resolve_effective_llm_config(user_id)
         strict_llm_stages = [s for s in ordered_stages if s != "edit"]
-        will_use_llm = bool(strict_llm_stages) or ("edit" in ordered_stages and llm_ready(cfg))
-        if strict_llm_stages and not llm_ready(cfg):
+        missing_stages = [s for s in strict_llm_stages if not llm_ready(cfg, stage=s)]
+        will_use_llm = bool(strict_llm_stages) or ("edit" in ordered_stages and llm_ready(cfg, stage="edit"))
+        if missing_stages:
+            missing_lbl = "、".join(missing_stages)
             if is_web_mode():
-                raise RuntimeError("平台暂未配置默认模型接口，请在右上角「模型设置」中开启并填写您的自有 API Key (BYOK)。")
-            raise RuntimeError("未配置大模型接口（LLM_BASE_URL / LLM_API_KEY），无法运行内置智能体；可在设置中配置，或使用外部 Agent 协议。")
+                raise RuntimeError(f"阶段（{missing_lbl}）暂未配置可用模型接口，请在右上角「模型设置」中补全主通道或对应阶段密钥。")
+            raise RuntimeError(f"阶段（{missing_lbl}）未配置大模型接口或 API Key，无法运行内置智能体；可在设置中配置，或使用外部 Agent 协议。")
 
         if will_use_llm and billing_mode == "platform":
             billing.check_sufficient_credits(user_id)
 
         raw_key = str(cfg.get("llm_api_key") or "").strip()
+        stage_fp_src = "|".join(
+            f"{s}:{r['base_url']}:{crypto.sha256_hex(r['api_key'])[:16] if r['api_key'] else ''}:{r['model']}:{r['api_format']}"
+            for s in STAGE_ORDER
+            for r in (resolve_stage_llm_config(s, cfg),)
+        )
         auth_snap = {
             "billing_mode": billing_mode,
             "base_url": str(cfg.get("llm_base_url") or "").strip().rstrip("/"),
             "llm_model": str(cfg.get("llm_model") or "").strip(),
             "api_format": normalize_api_format(cfg.get("llm_api_format")),
             "key_fp": crypto.sha256_hex(raw_key)[:16] if raw_key else "",
+            "stage_fp": crypto.sha256_hex(stage_fp_src)[:24],
         }
         job_opts = {**(options or {}), "_auth_snapshot": auth_snap}
         max_jobs = get_max_concurrent_jobs_per_user() if is_web_mode() else None
@@ -279,8 +299,16 @@ async def execute_job(job_id: str, *, worker_id: str = "") -> None:
                 cur_fmt = normalize_api_format(cfg.get("llm_api_format"))
                 snap_fmt = auth_snap.get("api_format")
                 fmt_changed = bool(snap_fmt and cur_fmt != snap_fmt)
-                if not llm_ready(cfg) or cur_fp != auth_snap.get("key_fp") or cur_url != auth_snap.get("base_url") or fmt_changed:
-                    raise RuntimeError("任务排队期间 BYOK 模型配置或密钥已变更，已暂停执行，请重新确认后发起。")
+                cur_stage_fp_src = "|".join(
+                    f"{s}:{r['base_url']}:{crypto.sha256_hex(r['api_key'])[:16] if r['api_key'] else ''}:{r['model']}:{r['api_format']}"
+                    for s in STAGE_ORDER
+                    for r in (resolve_stage_llm_config(s, cfg),)
+                )
+                cur_stage_fp = crypto.sha256_hex(cur_stage_fp_src)[:24]
+                snap_stage_fp = auth_snap.get("stage_fp")
+                stage_changed = bool(snap_stage_fp and cur_stage_fp != snap_stage_fp)
+                if not llm_ready(cfg) or cur_fp != auth_snap.get("key_fp") or cur_url != auth_snap.get("base_url") or fmt_changed or stage_changed:
+                    raise RuntimeError("任务排队期间 BYOK 模型配置或分阶段密钥已变更，已暂停执行，请重新确认后发起。")
             elif locked_mode == "platform":
                 billing.check_sufficient_credits(user_id)
         billing_mode = locked_mode if (is_web_mode() and auth_snap) else effective_mode
@@ -484,7 +512,20 @@ class AgentRunner:
                 credits_used = storage.sum_job_credits(self.user_id, self.job_id)
                 urow = storage.get_user_by_id(self.user_id)
                 balance_after = int(urow["credit_balance"]) if urow else 0
-            storage.update_job(self.job_id, status="done", finished_at=time.time())
+            storage.update_job(
+                self.job_id,
+                status="done",
+                options={
+                    **self.options,
+                    "_result_summary": {
+                        "partial": bool(self._has_partial_issue),
+                        "message": "；".join(self._partial_messages) if self._has_partial_issue else "",
+                        "credits_used": credits_used,
+                        "balance_after": balance_after,
+                    },
+                },
+                finished_at=time.time(),
+            )
             await event_bus.publish(
                 self.job_id,
                 "job_done",
@@ -596,18 +637,24 @@ class AgentRunner:
                     "write", task["system"], task["prompt"], temperature=0.7,
                     max_tokens=min(8000, int(task["word_budget"] * 2.2) + 600),
                 )
-                # Protect original manuscript when output is truncated by max_tokens
-                if str(res.finish_reason or "").lower() == "length":
-                    orchestrator.append_truncated_draft(
-                        self.pid,
-                        job_id=self.job_id,
-                        task_id=task["task_id"],
-                        sections=task["sections"],
-                        content=res.content,
-                        stage="write",
-                    )
-                    msg = f"模型输出因长度上限截断（finish_reason=length），已保存候选稿并保留原稿，请续写或调高 max_tokens：{heads}"
-                    await self._agent_event("write", "error", msg, agent=name, task_id=task["task_id"], truncated=True)
+                # Protect original manuscript when output ends abnormally or is empty
+                raw_fr = str(res.finish_reason or "").strip()
+                empty_out = not (res.content or "").strip()
+                if is_abnormal_finish_reason(raw_fr) or empty_out:
+                    eff_fr = raw_fr or "empty"
+                    if not empty_out:
+                        orchestrator.append_truncated_draft(
+                            self.pid,
+                            job_id=self.job_id,
+                            task_id=task["task_id"],
+                            sections=task["sections"],
+                            content=res.content,
+                            stage="write",
+                            finish_reason=eff_fr,
+                        )
+                    reason_lbl = "模型返回空内容" if empty_out else f"模型异常结束（finish_reason={eff_fr}）"
+                    msg = f"{reason_lbl}，{'已保存候选稿并' if not empty_out else '未'}保留原稿，请续写或重试：{heads}"
+                    await self._agent_event("write", "error", msg, agent=name, task_id=task["task_id"], truncated=True, finish_reason=eff_fr)
                     return {"task_id": task["task_id"], "ok": False, "truncated": True, "filled": 0, "error": msg}
 
                 text = res.content
@@ -746,22 +793,28 @@ class AgentRunner:
                         "edit", prompts.system_prompt("edit"), p, temperature=0.5,
                         max_tokens=min(8000, int(sec["target_words"]) * 2 + 600),
                     )
-                    if str(res.finish_reason or "").lower() == "length":
-                        orchestrator.append_truncated_draft(
-                            self.pid,
-                            job_id=self.job_id,
-                            task_id=f"REV-{sec['id'][:6]}",
-                            sections=[sec],
-                            content=res.content,
-                            stage="edit",
-                        )
+                    raw_fr = str(res.finish_reason or "").strip()
+                    empty_out = not (res.content or "").strip()
+                    if is_abnormal_finish_reason(raw_fr) or empty_out:
+                        eff_fr = raw_fr or "empty"
+                        if not empty_out:
+                            orchestrator.append_truncated_draft(
+                                self.pid,
+                                job_id=self.job_id,
+                                task_id=f"REV-{sec['id'][:6]}",
+                                sections=[sec],
+                                content=res.content,
+                                stage="edit",
+                                finish_reason=eff_fr,
+                            )
                         truncated_rev_ids.append(sec["id"])
                         self._has_partial_issue = True
-                        self._partial_messages.append(f"返修「{sec['heading']}」因长度上限截断，已保留原稿")
+                        reason_lbl = "返回空内容" if empty_out else f"异常结束（finish_reason={eff_fr}）"
+                        self._partial_messages.append(f"返修「{sec['heading']}」{reason_lbl}，已保留原稿")
                         await self._agent_event(
                             "edit", "error",
-                            f"返修输出因长度上限截断（finish_reason=length），已保存候选稿并保留原稿：{sec['heading']}",
-                            agent=name, truncated=True,
+                            f"返修输出{reason_lbl}，已保留原稿{'并保存候选稿' if not empty_out else ''}：{sec['heading']}",
+                            agent=name, truncated=True, finish_reason=eff_fr,
                         )
                         return
                     text = orchestrator.clean_body(res.content)

@@ -12,11 +12,12 @@ from typing import Any, Iterator
 from urllib.parse import quote
 
 import redis
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from .. import (
     auth,
+    billing,
     consistency,
     exporter,
     orchestrator,
@@ -124,7 +125,7 @@ def pipeline_stages():
 @router.get("/api/v1/projects/{pid}/pipeline")
 def pipeline_manifest(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
     auth.require_project_access(pid, user)
-    return ok(orchestrator.pipeline_manifest(pid))
+    return ok(orchestrator.pipeline_manifest(pid, is_admin=(user.role == "admin")))
 
 
 @router.get("/api/v1/projects/{pid}/stages/{stage}/prompt")
@@ -235,19 +236,28 @@ def renumber(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
 @router.post("/api/v1/projects/{pid}/run")
 async def run_agents(
     pid: str,
+    request: Request,
     payload: dict[str, Any] = Body(default={}),
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
     auth.require_project_access(pid, user)
+    _, billing_mode = billing.resolve_effective_llm_config(user.id)
+    auth.guard_llm_invocation(request, user, billing_mode=billing_mode)
+    if is_web_mode():
+        run_limit = billing.effective_llm_run_rate_limit_per_hour()
+        ratelimit.check_rate_limit(f"run:{user.id}", run_limit, 3600)
+        ratelimit.check_rate_limit(f"run_ip:{ratelimit.client_ip(request)}", run_limit * 3, 3600)
+        if billing_mode == "platform" and user.role != "admin":
+            ratelimit.check_rate_limit(f"platform_burst:{user.id}", 6, 60)
     stages = payload.get("stages") or list(STAGES)
     job = await runner.start_job(pid, [str(s) for s in stages], payload.get("options") or {}, user_id=user.id)
-    return ok(job)
+    return ok(runner.sanitize_job_for_client(job))
 
 
 @router.get("/api/v1/projects/{pid}/run")
 def run_status(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
     auth.require_project_access(pid, user)
-    return ok(runner.get_job(pid))
+    return ok(runner.sanitize_job_for_client(runner.get_job(pid)))
 
 
 @router.post("/api/v1/projects/{pid}/run/cancel")

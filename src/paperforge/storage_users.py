@@ -295,6 +295,7 @@ def get_user_llm_config(user_id: str) -> dict[str, Any] | None:
     d["use_byok"] = bool(d["use_byok"])
     d["api_format"] = normalize_api_format(d.get("api_format"))
     d["stage_models"] = _loads(d.get("stage_models"), {})
+    d["stage_configs"] = _loads(d.get("stage_configs"), {})
     return d
 
 
@@ -307,9 +308,10 @@ def upsert_user_llm_config(
     llm_model: str,
     api_format: str = "auto",
     stage_models: dict[str, str],
+    stage_configs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     ts = now()
-    payload = {
+    payload: dict[str, Any] = {
         "use_byok": int(bool(use_byok)),
         "base_url": base_url.strip(),
         "api_key_encrypted": api_key_encrypted,
@@ -318,6 +320,8 @@ def upsert_user_llm_config(
         "stage_models": json.dumps(stage_models or {}, ensure_ascii=False),
         "updated_at": ts,
     }
+    if stage_configs is not None:
+        payload["stage_configs"] = json.dumps(stage_configs, ensure_ascii=False)
     with get_engine().begin() as conn:
         exists = conn.execute(
             select(user_llm_configs.c.user_id).where(user_llm_configs.c.user_id == user_id)
@@ -327,6 +331,7 @@ def upsert_user_llm_config(
                 update(user_llm_configs).where(user_llm_configs.c.user_id == user_id).values(**payload)
             )
         else:
+            payload.setdefault("stage_configs", "{}")
             conn.execute(insert(user_llm_configs).values(user_id=user_id, **payload))
     rec = get_user_llm_config(user_id)
     assert rec is not None

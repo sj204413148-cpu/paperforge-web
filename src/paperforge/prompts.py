@@ -652,10 +652,33 @@ def build_continue_prompt(
     section: dict[str, Any],
     draft_text: str,
     refs: list[dict[str, Any]] | None = None,
+    sections: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     ref_block = ""
     if refs:
         ref_block = f"\n可用文献编号范围：1-{len(refs)}（严禁编造）。"
+    sec_list = [s for s in (sections or []) if s]
+    if len(sec_list) > 1:
+        sec_lines = "\n".join(
+            f"- ### {s.get('heading', '')}（目标约 {s.get('target_words', 800)} 字）"
+            for s in sec_list
+        )
+        prompt = f"""下面这组多章节正文因输出长度限制被中途截断，请紧接着残稿末尾**无缝续写**剩余内容，直到所有目标章节完整收尾。
+
+【题目】{project.get('title', '')}
+【本批目标章节清单】
+{sec_lines}{ref_block}
+
+【已生成的残稿末尾】
+{scrub_pii(draft_text[-3000:])}
+
+【硬性要求】
+1. 直接从断点之后续写当前未完章节，不要重复已经写出的句子。
+2. 当需要开始写清单中的后续章节时，必须另起一行并使用与清单完全一致的「### 标题」作为开头，严禁把后续章节正文混入前一节。
+3. 保持文风、术语、格式一致，不要输出任何额外说明或开场白。
+"""
+        return {"system": system_prompt("write"), "prompt": prompt}
+
     prompt = f"""下面这一节正文因输出长度限制被中途截断，请紧接着末尾**无缝续写**剩余内容，直至本节论证自然完整收尾。
 
 【题目】{project.get('title', '')}

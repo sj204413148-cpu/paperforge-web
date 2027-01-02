@@ -37,6 +37,7 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
     projOffset: 0,
     projPageSize: 30,
     llmVerifiedSig: '',
+    autoExportedJobId: '',
     editorMode: 'edit',
     polishCtx: null,
     project: null,
@@ -101,7 +102,7 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
   }
 
   async function api(path, { method = 'GET', body, formData, _retried = false } = {}) {
-    const opts = { method, headers: {}, credentials: 'same-origin' };
+    const opts = { method, headers: { 'X-Requested-With': 'PaperForge-Web' }, credentials: 'same-origin' };
     if (formData) {
       opts.body = formData;
     } else if (body !== undefined) {
@@ -190,10 +191,11 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
 
   function clearSensitiveInputs() {
     ['#loginPassword', '#regPassword', '#regCode', '#resetPassword', '#resetCode',
-      '#chgOldPwd', '#chgNewPwd', '#cfgApiKey', '#cfgS2Key'].forEach((sel) => {
+      '#chgOldPwd', '#chgNewPwd', '#cfgApiKey', '#cfgS2Key', '#admPlatKey'].forEach((sel) => {
       const el = $(sel);
       if (el) el.value = '';
     });
+    $$('input[data-stage-key], input[data-adm-stage-key]').forEach((el) => { el.value = ''; });
   }
 
   function collectEditorDraft() {
@@ -329,8 +331,12 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
 
   function getLlmConfigSig(cfg) {
     if (!cfg) return '';
-    const fmt = cfg.llm_api_format || cfg.api_format || 'auto';
-    return `${cfg.effective_mode || ''}|${cfg.llm_base_url || ''}|${cfg.llm_model || ''}|${fmt}|${cfg.has_api_key ? '1' : '0'}`;
+    const mode = cfg.effective_mode || (isWeb() ? (cfg.use_byok ? 'byok' : 'platform') : 'local');
+    const rawUrl = mode === 'platform' ? '' : String(cfg.llm_base_url || cfg.base_url || '').trim().replace(/\/+$/, '');
+    const model = String(cfg.llm_model || cfg.platform_model || 'deepseek-chat').trim();
+    const fmt = String(cfg.llm_api_format || cfg.api_format || 'auto').trim().toLowerCase() || 'auto';
+    const hasKey = (cfg.has_api_key !== undefined ? !!cfg.has_api_key : !!cfg.llm_ready) ? '1' : '0';
+    return `${mode}|${rawUrl}|${model}|${fmt}|${hasKey}`;
   }
 
   function recommendedWordsFor(docType, degree) {
@@ -348,17 +354,23 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
     S.config = await api('/api/v1/config');
     const badge = $('#llmBadge');
     if (S.config.llm_ready) {
-      const curSig = getLlmConfigSig(S.config);
-      const isOk = !!(S.llmVerifiedSig && S.llmVerifiedSig === curSig);
-      badge.className = isOk ? 'badge ok' : 'badge warn';
-      const modeLbl = S.config.effective_mode === 'byok'
-        ? 'BYOK'
-        : (isWeb() ? '平台模型' : '内置智能体');
-      const stateLbl = isOk ? '已连通' : '已填写/未测';
-      badge.textContent = `${modeLbl} · ${stateLbl} · ${S.config.llm_model}`;
+      const isPlatformUser = isWeb() && S.config.effective_mode === 'platform' && S.user?.role !== 'admin';
+      if (isPlatformUser) {
+        badge.className = 'badge ok topbar-badge';
+        badge.textContent = `平台引擎 · ${S.config.llm_model || '文枢智能引擎'}`;
+      } else {
+        const curSig = getLlmConfigSig(S.config);
+        const isOk = !!(S.llmVerifiedSig && S.llmVerifiedSig === curSig);
+        badge.className = isOk ? 'badge ok topbar-badge' : 'badge warn topbar-badge';
+        const modeLbl = S.config.effective_mode === 'byok'
+          ? 'BYOK'
+          : (isWeb() ? '平台模型' : '内置智能体');
+        const stateLbl = isOk ? '已连通' : '已填写/未测';
+        badge.textContent = `${modeLbl} · ${stateLbl} · ${S.config.llm_model}`;
+      }
     } else {
       S.llmVerifiedSig = '';
-      badge.className = 'badge warn';
+      badge.className = 'badge warn topbar-badge';
       badge.textContent = isWeb() ? '请配置 BYOK API Key' : '外部协作模式（未配置 API Key）';
     }
     if (!$('#modalOnboarding')?.classList.contains('hidden')) renderOnboardingLiveStatus();
@@ -577,6 +589,63 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
     }
   }
 
+  async function handleJobTerminalState(pid, jobInfo, fromReconnect = false) {
+    S.sseFinished = true;
+    closeStream();
+    const status = String(jobInfo?.status || 'done');
+    const isPartial = !!jobInfo?.partial;
+    const jid = String(jobInfo?.job_id || jobInfo?.id || '');
+    const msg = String(jobInfo?.summary_message || jobInfo?.message || jobInfo?.error || '');
+    const dot = $('#consoleDot');
+    const cStatus = $('#consoleStatus');
+
+    if (status === 'cancelled') {
+      if (dot) dot.className = 'dot';
+      if (cStatus) cStatus.textContent = '任务已取消';
+      appendConsole('CANCEL', '', fromReconnect ? '断线期间任务已取消' : '任务已由用户取消');
+      if (S.project && S.project.id === pid) await loadProject(pid);
+      if (isWeb()) await refreshMe().catch(() => {});
+      return;
+    }
+    if (status === 'error') {
+      if (dot) dot.className = 'dot error';
+      if (cStatus) cStatus.textContent = '任务异常结束';
+      appendConsole('ERROR', 'error', msg || '执行失败');
+      if (S.project && S.project.id === pid) await loadProject(pid);
+      if (isWeb()) await refreshMe().catch(() => {});
+      toast(msg || '任务执行失败', true);
+      return;
+    }
+
+    if (dot) dot.className = isPartial ? 'dot running' : 'dot done';
+    if (cStatus) cStatus.textContent = isPartial ? '部分完成（存在失败分片或截断）' : '任务全部完成';
+    appendConsole(
+      isPartial ? 'PARTIAL' : 'DONE',
+      isPartial ? 'error' : 'done',
+      msg || (isPartial
+        ? '流水线部分完成，请检查上方失败或截断条目'
+        : (fromReconnect ? '断线期间任务已完成' : '流水线执行完成')),
+    );
+    if (S.project && S.project.id === pid) await loadProject(pid);
+    if (isWeb()) await refreshMe().catch(() => {});
+    if (!S.project || S.project.id !== pid) return;
+    const receipt = $('#runReceiptBanner');
+    if (receipt) {
+      const used = Number(jobInfo?.credits_used || 0);
+      const creditPart = (isWeb() && used > 0)
+        ? ` · 本次消耗 ${used} 积分（剩余 ${jobInfo?.balance_after ?? S.user?.credit_balance ?? 0} 积分）`
+        : '';
+      $('#runReceiptText').textContent = `${isPartial ? '⚠️ 任务部分完成（有章节失败或被截断，已保留原稿）' : '✅ 流水线执行完成'}${creditPart}`;
+      receipt.classList.remove('hidden');
+    }
+    if (!isPartial && $('#optAutoExport')?.checked && S.project && S.project.id === pid && (!jid || S.autoExportedJobId !== jid)) {
+      if (jid) S.autoExportedJobId = jid;
+      await doExport('docx');
+    } else {
+      toast(isPartial ? '任务部分完成，请查看日志或恢复截断残稿' : '多智能体任务完成', isPartial);
+    }
+  }
+
   function attachJobStream(pid, jobId = '', afterSeq = -1, isReconnect = false) {
     closeStream();
     if (!isReconnect) {
@@ -645,50 +714,16 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
     es.addEventListener('job_done', async (e) => {
       if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
-      S.sseFinished = true;
-      const isPartial = !!d.partial;
-      $('#consoleDot').className = isPartial ? 'dot running' : 'dot done';
-      $('#consoleStatus').textContent = isPartial ? '部分完成（存在失败分片或截断）' : '任务全部完成';
-      appendConsole(isPartial ? 'PARTIAL' : 'DONE', isPartial ? 'error' : 'done', d.message || (isPartial ? '流水线部分完成，请检查上方失败或截断条目' : '流水线执行完成'));
-      closeStream();
-      if (S.project && S.project.id === pid) await loadProject(pid);
-      if (isWeb()) await refreshMe().catch(() => {});
-      if (!S.project || S.project.id !== pid) return;
-      const receipt = $('#runReceiptBanner');
-      if (receipt) {
-        const creditPart = (isWeb() && d.credits_used !== undefined && d.credits_used !== null && d.credits_used > 0)
-          ? ` · 本次消耗 ${d.credits_used} 积分（剩余 ${d.balance_after ?? S.user?.credit_balance ?? 0} 积分）`
-          : '';
-        $('#runReceiptText').textContent = `${isPartial ? '⚠️ 任务部分完成（有章节失败或被截断，已保留原稿）' : '✅ 流水线执行完成'}${creditPart}`;
-        receipt.classList.remove('hidden');
-      }
-      if (!isPartial && $('#optAutoExport')?.checked && S.project && S.project.id === pid) {
-        await doExport('docx');
-      } else {
-        toast(isPartial ? '任务部分完成，请查看日志或恢复截断残稿' : '多智能体任务完成', isPartial);
-      }
+      await handleJobTerminalState(pid, { ...d, id: d.job_id || jobId, status: 'done' }, false);
     });
     es.addEventListener('job_cancelled', async () => {
       if (!S.project || S.project.id !== pid) return;
-      S.sseFinished = true;
-      $('#consoleDot').className = 'dot';
-      $('#consoleStatus').textContent = '任务已取消';
-      appendConsole('CANCEL', '', '任务已由用户取消');
-      closeStream();
-      if (S.project && S.project.id === pid) await loadProject(pid);
-      if (isWeb()) await refreshMe().catch(() => {});
+      await handleJobTerminalState(pid, { id: jobId, status: 'cancelled' }, false);
     });
     es.addEventListener('job_error', async (e) => {
       if (!S.project || S.project.id !== pid) return;
-      S.sseFinished = true;
       const d = parse(e);
-      $('#consoleDot').className = 'dot error';
-      $('#consoleStatus').textContent = '任务异常结束';
-      appendConsole('ERROR', 'error', d.message || '执行失败');
-      closeStream();
-      if (S.project && S.project.id === pid) await loadProject(pid);
-      if (isWeb()) await refreshMe().catch(() => {});
-      toast(d.message || '任务执行失败', true);
+      await handleJobTerminalState(pid, { ...d, id: d.job_id || jobId, status: 'error' }, false);
     });
     es.addEventListener('end', () => { S.sseFinished = true; closeStream(); });
     es.onerror = () => {
@@ -717,28 +752,8 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
           const st = await api(`/api/v1/projects/${pid}`);
           const job = st.job;
           if (!job || !['queued', 'running'].includes(job.status)) {
-            S.sseFinished = true;
             if (!S.project || S.project.id !== pid) return;
-            const jStatus = job?.status || 'done';
-            const dot = $('#consoleDot');
-            const cStatus = $('#consoleStatus');
-            if (jStatus === 'done') {
-              if (dot) dot.className = 'dot done';
-              if (cStatus) cStatus.textContent = '任务全部完成';
-              appendConsole('DONE', 'done', '断线期间任务已完成');
-              $('#runReceiptText').textContent = '✅ 流水线执行完成';
-              $('#runReceiptBanner')?.classList.remove('hidden');
-            } else if (jStatus === 'cancelled') {
-              if (dot) dot.className = 'dot';
-              if (cStatus) cStatus.textContent = '任务已取消';
-              appendConsole('CANCEL', '', '断线期间任务已取消');
-            } else if (jStatus === 'error') {
-              if (dot) dot.className = 'dot error';
-              if (cStatus) cStatus.textContent = '任务异常结束';
-              appendConsole('ERROR', 'error', job?.error || '执行失败');
-            }
-            await refreshSilent(pid);
-            if (isWeb()) await refreshMe().catch(() => {});
+            await handleJobTerminalState(pid, job || { id: jobId, status: 'done' }, true);
             return;
           }
           attachJobStream(pid, job.job_id || job.id || jobId, S.lastSeq, true);
@@ -1177,7 +1192,7 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
   const _ctx = {
     S, $, $$, esc, U, api, toast, openModal, closeModal, isWeb, fillSelect,
     uiConfirm, uiPrompt,
-    loadConfig, refreshMe, loadMeta, loadProjects, loadProject, refreshSilent,
+    loadConfig, getLlmConfigSig, refreshMe, loadMeta, loadProjects, loadProject, refreshSilent,
     switchTab, copyText, safeUrl, countChars, recommendedWordsFor,
     safeGetStorage, safeSetStorage, safeRemoveStorage,
     ONBOARD_DONE_KEY, GUIDE_HIDE_KEY,
@@ -1196,8 +1211,7 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
     refreshEditorPreview, renderExportChecklistAndHistory, openModeB, submitModeB,
   } = createEditorToolsModule(_ctx);
   const { syncLandingState, bindAuthForms } = createLandingModule({
-    S, $, $$, esc, api, toast, isWeb, showAppShell, bootWorkspace, switchTab,
-    loadProject, openSettingsModal,
+    S, $, $$, api, toast, isWeb, showAppShell, bootWorkspace, switchTab,
   });
   let doExport = async () => {};
 
@@ -1406,6 +1420,7 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
             min_start_credits: Number($('#admMinCredits').value),
             allow_signup: $('#admAllowSignup').checked,
             require_email_verification: $('#admRequireEmail').checked,
+            llm_run_rate_limit_per_hour: Number($('#admRunRateLimit')?.value) || 12,
           },
         });
         await Promise.all([loadMeta(), loadAdminOverview()]);

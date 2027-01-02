@@ -524,40 +524,37 @@ def test_web01_web06_web07_web08_billing_atomicity_and_error_redaction(monkeypat
     assert json.dumps(storage.list_projects(user_id=uid)) is not None
 
 
-# ------------------------------------------------------------------ UI upgrade contract (dark ink + jade theme)
+# ------------------------------------------------------------------ UI contract (v1 obsidian dark + mobile/tablet topbar)
 def test_ui_upgrade_contract_dark_ink_jade_and_interactive_modules():
     css = Path("web/css/app.css").read_text(encoding="utf-8")
     html = Path("web/index.html").read_text(encoding="utf-8")
-    landing = Path("web/js/modules/landing.js").read_text(encoding="utf-8")
+    motion = Path("web/js/motion.js").read_text(encoding="utf-8")
     acct = Path("web/js/modules/account_admin.js").read_text(encoding="utf-8")
 
-    # Dark ink + jade palette tokens
-    for tok in ("#0d1117", "#161c24", "#202833", "#303945", "#75d6bc", "#edf1f5", "#a1acba", "#f2a38b"):
-        assert tok in css.lower(), f"Missing theme color token {tok}"
+    # Restored v1 obsidian matte charcoal + purple/cyan palette
+    for tok in ("#09090b", "#141418", "#a78bfa", "#67e8f9", "#fafafa"):
+        assert tok in css.lower(), f"Missing v1 theme token {tok}"
 
-    # No noisy continuous ambient loops
-    assert "auroraSway" not in css
-    assert "marqueeScroll" not in css
+    # Restored full interactive animation engine
+    for anim in ("auroraSway", "marqueeScroll", "beamSpin", "blur-seg", "click-spark"):
+        assert anim in css, f"Missing restored animation {anim}"
+    for fn in ("initBlurText", "initClickSpark", "initHeroTyping", "initScannerStage", "initTopbarMenu"):
+        assert fn in motion, f"Missing motion helper {fn}"
 
-    # Key upgraded containers & IDs preserved
+    # Key containers & responsive mobile topbar menu
     for marker in (
-        'id="heroEditorPreview"',
-        'id="heroResumeCard"',
-        'id="authSheetModal"',
+        'id="btnTopbarMore"',
+        'id="topbarActions"',
         'id="authCard"',
-        'id="qcCaseTabs"',
-        'id="qcViewTabs"',
-        'id="qcTraceStage"',
+        'id="heroTypingText"',
         'id="scannerStage"',
         'id="scannerRange"',
-        'id="pipelinePreviewPane"',
+        'id="landingPipelineList"',
         'id="cfgProviderBar"',
+        'id="cfgApiFormat"',
         'id="cfgAdvancedFold"',
         'id="localSourcesCard"',
     ):
         assert marker in html, f"Missing UI marker {marker}"
 
-    # All 3 substantive review cases and progressive provider presets present
-    for key in ("causal:", "scope:", "stats:"):
-        assert key in landing
     assert "deepseek:" in acct and "ollama:" in acct and "testLlmConnection" in acct

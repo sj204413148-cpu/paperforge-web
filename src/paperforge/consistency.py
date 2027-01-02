@@ -358,6 +358,30 @@ def check_consistency(
     target_total = int(project.get("words") or 10000)
     completion = round(total_chars / target_total * 100, 1) if target_total else 0.0
 
+    # 4.5 Block pass/final export if unresolved truncated or abnormal-finish drafts remain
+    meta_chk = project.get("meta") or {}
+    raw_trunc = meta_chk.get("truncated_drafts")
+    trunc_items: list[dict[str, Any]] = []
+    if isinstance(raw_trunc, list):
+        trunc_items = [x for x in raw_trunc if isinstance(x, dict)]
+    elif isinstance(raw_trunc, dict):
+        trunc_items = [x if isinstance(x, dict) else {"content": str(x)} for x in raw_trunc.values()]
+    if trunc_items:
+        affected: list[str] = []
+        for it in trunc_items:
+            hs = it.get("headings") or ([it["heading"]] if it.get("heading") else [])
+            for h in hs:
+                if h and str(h) not in affected:
+                    affected.append(str(h))
+        issues.append({
+            "type": "生成完整性",
+            "severity": "error",
+            "section": affected[0] if affected else "",
+            "sections": affected,
+            "detail": f"存在 {len(trunc_items)} 份模型异常中断或截断的未处理残稿",
+            "fix": "请在写作页续写补全，或核对原稿无误后手动清除残稿提示后再定稿导出",
+        })
+
     # 5. School-specific compliance hints (e.g., GZNU quality standard, non-blocking warnings/info)
     owner = str(project.get("user_id") or "local")
     tpl = templates.get_template(project.get("school_template"), user_id=owner)

@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>文枢 · 多智能体协同科研写作工作台</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23161c24' stroke='%2375d6bc' stroke-width='3'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' dominant-baseline='middle' fill='%2375d6bc' font-family='sans-serif' font-size='34' font-weight='700'%3E%E6%9E%A2%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/css/app.css?v=2.6.3" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236366f1'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' dominant-baseline='middle' fill='white' font-family='sans-serif' font-size='34' font-weight='700'%3E%E6%9E%A2%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/css/app.css?v=2.6.4" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -19,127 +19,92 @@
       <button id="btnMobileSidebar" class="btn btn-ghost btn-icon mobile-sidebar-toggle hidden" type="button" aria-label="打开或收起项目列表" aria-expanded="false" aria-controls="appSidebar">☰</button>
       <div class="logo">枢</div>
       <div class="brand-copy">
-        <div class="brand-title">文枢 <span class="ver">v2.6.3</span></div>
+        <div class="brand-title">文枢 <span class="ver">v2.6.4</span></div>
         <div class="brand-sub">多智能体协同科研写作工作台</div>
       </div>
     </div>
-    <div class="topbar-actions">
-      <span id="llmBadge" class="badge warn">检测配置中…</span>
-      <button id="btnOpenLanding" class="btn btn-ghost" type="button" title="预览产品登录介绍页">✨ 介绍页</button>
-      <button id="btnOpenGuide" class="btn btn-ghost" type="button" title="打开新手上手引导">📖 新手引导</button>
-      <button id="creditBadge" class="btn btn-ghost hidden" title="查看积分消费明细">💰 0 积分</button>
-      <button id="btnOpenTokens" class="btn btn-ghost hidden">🔑 外部令牌</button>
-      <button id="btnOpenAdmin" class="btn btn-ghost hidden">🛡 管理后台</button>
-      <button id="btnOpenTemplates" class="btn btn-ghost">📐 排版模板</button>
-      <button id="btnOpenSettings" class="btn btn-ghost">⚙ 模型与数据源</button>
-      <button id="btnThemeToggle" class="btn btn-ghost btn-icon" type="button" title="切换暗黑 / 暖白主题" aria-label="切换主题">☀</button>
-      <button id="btnLogout" class="btn btn-ghost hidden">退出</button>
+    <div class="topbar-mobile-right">
+      <span id="llmBadge" class="badge warn topbar-badge">检测配置中…</span>
+      <button id="btnTopbarMore" class="btn btn-ghost btn-sm topbar-more-btn" type="button" aria-label="更多菜单" aria-expanded="false" aria-controls="topbarActions">更多 ⋯</button>
+    </div>
+    <div id="topbarActions" class="topbar-actions">
+      <button id="btnOpenLanding" class="btn btn-ghost" type="button" title="预览产品登录介绍页" aria-label="介绍页"><span class="tb-ico">✨</span><span class="tb-lbl">介绍页</span></button>
+      <button id="btnOpenGuide" class="btn btn-ghost" type="button" title="打开新手上手引导" aria-label="新手引导"><span class="tb-ico">📖</span><span class="tb-lbl">新手引导</span></button>
+      <button id="creditBadge" class="btn btn-ghost hidden" title="查看积分消费明细" aria-label="积分消费明细"><span class="tb-ico">💰</span><span class="tb-lbl">0 积分</span></button>
+      <button id="btnOpenTokens" class="btn btn-ghost hidden" title="外部 Agent 令牌" aria-label="外部令牌"><span class="tb-ico">🔑</span><span class="tb-lbl">外部令牌</span></button>
+      <button id="btnOpenAdmin" class="btn btn-ghost hidden" title="管理后台" aria-label="管理后台"><span class="tb-ico">🛡</span><span class="tb-lbl">管理后台</span></button>
+      <button id="btnOpenTemplates" class="btn btn-ghost" title="排版模板" aria-label="排版模板"><span class="tb-ico">📐</span><span class="tb-lbl">排版模板</span></button>
+      <button id="btnOpenSettings" class="btn btn-ghost" title="模型与数据源" aria-label="模型与数据源"><span class="tb-ico">⚙</span><span class="tb-lbl">模型与数据源</span></button>
+      <button id="btnThemeToggle" class="btn btn-ghost btn-icon" type="button" title="切换暗黑 / 暖白主题" aria-label="切换主题"><span class="tb-ico">☀</span><span class="tb-lbl tb-lbl-mobile-only">暖白主题</span></button>
+      <button id="btnLogout" class="btn btn-ghost hidden" title="退出登录" aria-label="退出登录"><span class="tb-ico">↩</span><span class="tb-lbl">退出</span></button>
     </div>
   </header>
 
-  <!-- Web Auth & Product Showcase Landing View -->
+  <!-- Web Auth & Product Showcase Landing View（曜石暗黑第一版视觉与动效） -->
   <section id="authView" class="landing-page hidden">
-    <!-- 顶部克制导览栏 -->
-    <div class="landing-topbar">
-      <nav class="landing-nav" aria-label="介绍页导航">
-        <a href="#sec-compare">实质质检</a>
-        <a href="#sec-pipeline">五阶段流程</a>
-        <a href="#sec-bento">核心能力</a>
-        <a href="#sec-modes">协作方式</a>
-      </nav>
-      <div class="landing-nav-actions">
-        <button id="btnLandingApiConfig" type="button" class="btn btn-ghost btn-sm">API Key 配置</button>
-        <button id="btnOpenAuthSheet" type="button" class="btn btn-secondary btn-sm">登录 / 注册</button>
-      </div>
-    </div>
-
-    <!-- Section 1: Split Hero (Left Copy + Right Interactive Editor Preview) -->
+    <!-- Section 1: 55/45 Split Hero + Embedded Glass Auth Card -->
     <div class="landing-hero">
       <div class="hero-narrative">
-        <div class="hero-eyebrow"><span class="spark" aria-hidden="true"></span>文枢 v2.6.3 · 学术写作与实质质检工作台</div>
+        <nav class="landing-nav" aria-label="介绍页导航">
+          <a href="#sec-compare">实时质检对比</a>
+          <a href="#sec-pipeline">五阶段流水线</a>
+          <a href="#sec-bento">核心能力</a>
+          <a href="#sec-modes">使用模式</a>
+        </nav>
+
+        <div class="hero-eyebrow"><span class="spark" aria-hidden="true"></span>文枢 v2.6.4 · 多智能体学术写作中枢</div>
 
         <h1 class="hero-title">
-          <span class="mask-line"><span class="mask-inner">从选题到定稿，</span></span>
-          <span class="mask-line"><span class="mask-inner">让论文写作<em class="serif-italic">更有章法</em>。</span></span>
+          <span class="mask-line"><span class="mask-inner">让多智能体协同</span></span>
+          <span class="mask-line"><span class="mask-inner">写出一篇<em class="serif-italic">经得起核查</em>的论文</span></span>
         </h1>
 
         <p class="hero-sub">
-          五阶段写作流程与实质质检，帮助你完善每一处论证。衔接真实文献 DOI 核验与高校级 Word 排版，让每一条引用都经得起核查。
+          把「选题规划 → 真实文献 → 分片并发写作 → 一致性审稿 → 高校级 Word 排版」收束为一条可审计、可断点续传的开源科研流水线。告别编造文献、黑箱长文与反复调格式。
         </p>
 
         <div class="hero-ctas">
-          <button id="btnHeroPrimary" type="button" class="btn btn-primary hero-cta-btn"><span id="heroPrimaryLabel">进入写作工作台</span><span class="cta-arrow" aria-hidden="true">→</span></button>
-          <a href="#sec-compare" class="btn btn-secondary hero-sec-btn">查看质检示例</a>
-        </div>
-
-        <div id="heroResumeCard" class="hero-resume-card hidden">
-          <div class="hero-resume-info">
-            <div class="hero-resume-label">继续上次写作</div>
-            <div id="heroResumeTitle" class="hero-resume-title">未命名论文项目</div>
-            <div id="heroResumeMeta" class="hero-resume-meta">毕业初稿 · 本科</div>
-          </div>
-          <button id="btnHeroResume" type="button" class="btn btn-secondary btn-sm">继续写作 <span class="cta-arrow" aria-hidden="true">→</span></button>
+          <button id="btnHeroPrimary" type="button" class="btn btn-primary hero-cta-btn">立即开始写作 →</button>
+          <a href="#sec-compare" class="btn btn-ghost">查看实时质检对比 ↓</a>
         </div>
 
         <div id="heroEntryStatus" class="hero-entry-status" role="status" aria-live="polite">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="heroEntryStatusText">支持本地免登录直达工作台，也支持 Web 账号登录与自有 API Key (BYOK) 接入。</span>
         </div>
-      </div>
 
-      <!-- 右栏：可交互论文编辑器预览（移动端自动精简为高可读示例段） -->
-      <div id="heroEditorPreview" class="hero-editor-preview beam-card" aria-label="论文编辑器与实质质检交互预览">
-        <div class="hep-topbar">
-          <span class="hep-doc-title">数字化教学反馈对本科生深度学习投入的影响研究</span>
-          <span class="hep-status-badge">实质质检已就绪 · 15 篇真实题录</span>
-        </div>
-        <div class="hep-workspace">
-          <div class="hep-outline" role="tablist" aria-label="示例论文大纲章节">
-            <div class="hep-outline-head">论文大纲预览</div>
-            <button type="button" class="hep-sec-btn is-active" role="tab" aria-selected="true" data-hero-sec="s1">1 问题提出与文献回顾</button>
-            <button type="button" class="hep-sec-btn" role="tab" aria-selected="false" data-hero-sec="s2">2 研究设计与样本边界</button>
-            <button type="button" class="hep-sec-btn" role="tab" aria-selected="false" data-hero-sec="s3">3 回归结果与稳健性检验</button>
-            <div class="hep-outline-meta">
-              <span>GB/T 7714-2015</span>
-              <span>已通过 DOI 交叉核验</span>
-            </div>
+        <!-- 科研指令动态打字机演示框 -->
+        <div class="prompt-stage beam-card" aria-label="科研指令示例">
+          <div class="prompt-stage-head">
+            <span class="pill">Mode A · 实时规划示例</span>
+            <span class="muted" style="font-family:var(--font-mono);font-size:11px">Responses / Chat · 双协议适配</span>
           </div>
-          <div class="hep-editor">
-            <div id="heroPreviewBody" class="hep-body">
-              <h4>1.2 反馈机制与学习投入的既有研究</h4>
-              <p>既有研究普遍发现，结构化形成性反馈与本科生的深层学习策略呈正向相关<span class="hep-cite">[1]</span>。然而，多数学者将横截面问卷的<mark class="diff-del">直接提升了</mark><mark class="diff-add">正相关于</mark>表述混淆为因果结论<span class="hep-cite">[2]</span>。</p>
-            </div>
-            <div id="heroPreviewNote" class="hep-note">
-              <div class="hep-note-head">
-                <span class="hep-note-tag">因果推断过度</span>
-                <span class="hep-note-fix">→ 已建议修正表述并保留真实引文 [1][2]</span>
-              </div>
-              <div>检测到横截面设计下使用“直接提升”强因果动词；建议改用相关表述并交代未观测混杂因素。</div>
-            </div>
+          <div class="prompt-stage-body">
+            <span class="prompt-caret-prefix">❯</span>
+            <span id="heroTypingText">大语言模型驱动的文献综述质量评估与引用忠实度研究</span><span class="typing-caret" aria-hidden="true"></span>
+          </div>
+          <div class="prompt-stage-foot">
+            <span>✓ OpenAlex / Crossref 真实检索</span>
+            <span>✓ 动态术语表零硬编码</span>
+            <span>✓ GB/T 7714 自动重排</span>
           </div>
         </div>
       </div>
-    </div>
 
-    <!-- 响应式登录注册层：PC 居中弹窗 / 移动端底部抽屉 -->
-    <div id="authSheetModal" class="auth-sheet-modal hidden" role="dialog" aria-modal="true" aria-labelledby="authSheetTitle">
+      <!-- 右栏：嵌入式毛玻璃登录注册卡 -->
       <div id="authCard" class="auth-card beam-card">
-        <div class="sheet-handle-bar" aria-hidden="true"></div>
-        <div class="auth-card-head">
-          <div class="auth-brand">
-            <div class="logo">枢</div>
-            <div>
-              <div id="authSheetTitle" style="font-size:18px;font-weight:750;letter-spacing:-0.02em;line-height:1.15">文枢账号</div>
-              <div class="muted" style="font-size:12.5px">登录以同步云端项目或配置个人密钥</div>
-            </div>
+        <div class="auth-brand">
+          <div class="logo">枢</div>
+          <div>
+            <div style="font-size:19px;font-weight:750;letter-spacing:-0.02em;line-height:1.15">文枢</div>
+            <div class="muted" style="font-size:12.5px">多智能体协同科研写作工作台</div>
           </div>
-          <button id="btnCloseAuthSheet" class="modal-close" type="button" aria-label="关闭登录窗口">✕</button>
         </div>
 
         <div id="authLocalNotice" class="auth-local-notice hidden" role="status">
           <div>
             <strong>当前已可直接使用工作台</strong>
-            <div class="muted">您正在预览 Web 登录窗口，无需再次登录</div>
+            <div class="muted">您正在预览 Web 登录介绍页，无需再次登录</div>
           </div>
           <button id="btnEnterWorkspace" class="btn btn-secondary btn-sm" type="button">进入工作台 →</button>
         </div>
@@ -159,7 +124,7 @@
             <label for="loginPassword">密码 <span class="req-mark" aria-hidden="true">*</span></label>
             <input id="loginPassword" type="password" placeholder="请输入登录密码" autocomplete="current-password" aria-required="true" aria-describedby="authError" />
           </div>
-          <button id="btnDoLogin" class="btn btn-secondary btn-block" type="submit">登录工作台</button>
+          <button id="btnDoLogin" class="btn btn-primary btn-block" type="submit">登录工作台</button>
           <div class="auth-form-meta">
             <button id="btnForgotPwd" type="button" class="link-btn">忘记密码？通过邮箱重置</button>
           </div>
@@ -185,7 +150,7 @@
             <label for="regPassword">密码（至少 8 位） <span class="req-mark" aria-hidden="true">*</span></label>
             <input id="regPassword" type="password" placeholder="请设置 8 位以上密码" autocomplete="new-password" aria-required="true" aria-describedby="authError" />
           </div>
-          <button id="btnDoRegister" class="btn btn-secondary btn-block" type="submit">注册并进入工作台</button>
+          <button id="btnDoRegister" class="btn btn-primary btn-block" type="submit">注册并进入工作台</button>
         </form>
 
         <form id="authResetForm" class="auth-form hidden" novalidate aria-label="重置密码表单">
@@ -204,7 +169,7 @@
             <label for="rstNewPassword">新密码（至少 8 位） <span class="req-mark" aria-hidden="true">*</span></label>
             <input id="rstNewPassword" type="password" placeholder="请设置 8 位以上新密码" autocomplete="new-password" aria-required="true" aria-describedby="authError" />
           </div>
-          <button id="btnDoResetPwd" class="btn btn-secondary btn-block" type="submit">重置密码并返回登录</button>
+          <button id="btnDoResetPwd" class="btn btn-primary btn-block" type="submit">重置密码并返回登录</button>
           <div class="auth-form-meta center">
             <button id="btnBackToLogin" type="button" class="link-btn">← 返回登录</button>
           </div>
@@ -217,17 +182,29 @@
       </div>
     </div>
 
-    <!-- Section 2: 静态生态规范标签与核心指标 -->
+    <!-- Section 2: Infinite Ecosystem Marquee & Animated Stats -->
     <div class="landing-trust" data-reveal>
-      <div class="trust-badges" aria-label="生态与规范支持">
-        <span class="trust-badge-item">OpenAlex</span>
-        <span class="trust-badge-item">Crossref</span>
-        <span class="trust-badge-item">Semantic Scholar</span>
-        <span class="trust-badge-item">GB/T 7714-2015</span>
-        <span class="trust-badge-item">DeepSeek</span>
-        <span class="trust-badge-item">OpenAI 兼容接口</span>
-        <span class="trust-badge-item">外部 Agent 协议 (Mode B)</span>
-        <span class="trust-badge-item">高校三线表与原生公式</span>
+      <div class="marquee-wrap" aria-label="生态与规范支持">
+        <div class="marquee-track">
+          <span>OpenAlex</span>
+          <span>Crossref</span>
+          <span>Semantic Scholar</span>
+          <span>GB/T 7714-2015</span>
+          <span>Responses API</span>
+          <span>DeepSeek</span>
+          <span>OpenAI Compatible</span>
+          <span>外部 Agent 协议 (Mode B)</span>
+          <span>高校三线表 &amp; 分节页码</span>
+          <span>OpenAlex</span>
+          <span>Crossref</span>
+          <span>Semantic Scholar</span>
+          <span>GB/T 7714-2015</span>
+          <span>Responses API</span>
+          <span>DeepSeek</span>
+          <span>OpenAI Compatible</span>
+          <span>外部 Agent 协议 (Mode B)</span>
+          <span>高校三线表 &amp; 分节页码</span>
+        </div>
       </div>
 
       <div class="trust-stats">
@@ -246,173 +223,93 @@
       </div>
     </div>
 
-    <!-- 第三节：实质质检优化前后对比（三案例 + 修订痕迹与滑块双视图） -->
+    <!-- 第三节：发光扫描线实时质检对比 -->
     <section id="sec-compare" class="landing-section" data-reveal>
       <div class="section-head-split">
         <div>
-          <div class="sec-eyebrow">SUBSTANTIVE REVIEW ENGINE</div>
-          <h2 class="sec-title">实质质检：不仅改字句，<br />更<em class="serif-italic">核查学术论证</em></h2>
-          <p class="muted" style="margin:0;line-height:1.68;max-width:560px">关联论文原文、问题定位与修改建议。可切换三种典型学术质检案例，通过「修订痕迹」阅读完整推理，或拖动滑块直观对比。</p>
+          <div class="sec-eyebrow">REALTIME QUALITY ENGINE</div>
+          <h2 class="sec-title">从「黑箱草稿」到<em class="serif-italic">可审计成稿</em></h2>
         </div>
-        <div class="qc-case-switch-wrap">
-          <div id="qcCaseTabs" class="seg-tabs" role="tablist" aria-label="实质质检案例切换">
-            <button type="button" class="seg-tab active" role="tab" aria-selected="true" data-qc-case="causal">因果推断过度</button>
-            <button type="button" class="seg-tab" role="tab" aria-selected="false" data-qc-case="scope">结论超出样本范围</button>
-            <button type="button" class="seg-tab" role="tab" aria-selected="false" data-qc-case="stats">统计结果误读</button>
-          </div>
-          <span class="pill pill-ok">虚构演示片段 · 仅展示论证核查逻辑</span>
+        <div class="section-head-right">
+          <p class="muted">拖动下方发光扫描线或点击预设按钮，实时对比传统一次性 AI 写作与文枢五阶段质检返修后的差异。</p>
+          <span class="pill pill-ok">自动修复 3 项 · 术语统一 + 引用重排</span>
         </div>
       </div>
 
       <div class="scanner-toolbar">
-        <div id="qcViewTabs" class="seg-tabs" role="tablist" aria-label="对比视图模式切换">
-          <button type="button" class="seg-tab active" role="tab" aria-selected="true" data-qc-view="trace">修订痕迹与批注</button>
-          <button type="button" class="seg-tab" role="tab" aria-selected="false" data-qc-view="slider">拖动滑块对比</button>
-        </div>
-        <div class="scanner-presets" role="group" aria-label="滑块快捷位置">
-          <span id="scannerReadout" class="scanner-readout" aria-live="polite">当前：优化前 50% / 优化后 50%</span>
-          <button type="button" class="btn btn-ghost btn-sm" data-scan-preset="90">看优化前</button>
-          <button type="button" class="btn btn-secondary btn-sm is-active" data-scan-preset="50">居中对照</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-scan-preset="10">看优化后</button>
+        <span id="scannerReadout" class="scanner-readout" aria-live="polite">当前：优化前 50% / 优化后 50%</span>
+        <div class="scanner-presets" role="group" aria-label="对比视图快捷切换">
+          <button type="button" class="btn btn-ghost btn-xs" data-scan-preset="88">看优化前</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-scan-preset="50">居中对照</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-scan-preset="12">看优化后</button>
         </div>
       </div>
 
-      <!-- 视图 A：修订痕迹 + 结构化审阅原因（默认推荐，长段无裁切） -->
-      <div id="qcTraceStage" class="qc-trace-stage" role="region" aria-label="修订痕迹与批注视图">
-        <div class="qc-trace-paper">
-          <div class="qc-trace-head">
-            <div class="scanner-legend">
-              <span class="scanner-legend-item err"><strong>删除线</strong> · 问题原文</span>
-              <span class="scanner-legend-sep" aria-hidden="true">→</span>
-              <span class="scanner-legend-item ok"><strong>青玉高亮</strong> · 修订表述</span>
-            </div>
-            <span id="qcTraceBadge" class="pill pill-warn">检出 2 处论证风险</span>
+      <div id="scannerStage" class="scanner-stage" style="--scan-pos:50%">
+        <div class="scanner-pane scanner-clean">
+          <div class="scanner-pane-tag ok">✓ 文枢 质检成稿</div>
+          <h4>2.1 生成式文献综述的质量瓶颈</h4>
+          <p>近年来，大语言模型驱动的学术综述自动化工具快速发展，但其<mark class="diff-add">引用忠实度</mark>问题日益突出<mark class="diff-add">[1]</mark>。研究表明，缺乏外部检索约束的生成式模型易产生虚构引文与跨章口径冲突<mark class="diff-add">[2]</mark>。</p>
+          <p>依托 OpenAlex 与 Crossref 真实题录并结合动态术语表检查，系统在分片写作完成后自动清理越界角标并按正文首次出现顺序重排文献表<mark class="diff-add">[1-2]</mark>。</p>
+          <div class="scanner-meta-row">
+            <span class="pill pill-ok">越界引用 0</span>
+            <span class="pill pill-ok">术语混写 0</span>
+            <span class="pill pill-ok">GB/T 7714 顺排</span>
           </div>
-          <div id="qcTraceBody" class="qc-trace-body"></div>
         </div>
-        <aside class="qc-reasons-panel" aria-label="问题定位与修改原因">
-          <div class="qc-reasons-title">
-            <span>问题定位与修改建议</span>
-            <span id="qcCaseTag" class="pill pill-muted">因果推断过度</span>
-          </div>
-          <div id="qcReasonList" class="qc-reason-list"></div>
-        </aside>
-      </div>
 
-      <!-- 视图 B：拖动滑块对比（保留既有 ID 与键盘无障碍操作） -->
-      <div id="scannerStage" class="scanner-stage hidden" style="--scan-pos:50%" role="region" aria-label="滑块前后对比视图">
-        <div id="qcCleanPane" class="scanner-pane scanner-clean"></div>
-        <div id="qcRawPane" class="scanner-pane scanner-raw" aria-hidden="true"></div>
-        <div class="scanner-beam" aria-hidden="true">
-          <div class="scanner-handle" aria-hidden="true">⇄</div>
+        <div class="scanner-pane scanner-raw" aria-hidden="true">
+          <div class="scanner-pane-tag err">⚠ 传统一次性 AI 草稿</div>
+          <h4>2.1 生成式文献综述的质量瓶颈</h4>
+          <p>随着时代不断发展，大语言模型写作工具越来越普及，值得注意的是其<mark class="diff-del">引文忠实性</mark>问题非常严重<mark class="diff-del">[99]</mark>。综上所述，这具有十分重要的理论与现实意义<mark class="diff-del">[2]</mark>。</p>
+          <p>很多学者都指出了这个问题，但是目前还没有很好的解决方法<mark class="diff-del">[1]</mark>。因此我们需要不断加强研究，提升整体的论文质量和水平。</p>
+          <div class="scanner-meta-row">
+            <span class="pill pill-err">越界引用 [99]</span>
+            <span class="pill pill-warn">术语混写</span>
+            <span class="pill pill-warn">套话密集</span>
+          </div>
         </div>
-        <input
-          id="scannerRange"
-          class="scanner-range"
-          type="range"
-          min="0"
-          max="100"
-          step="1"
-          value="50"
-          aria-label="拖动或使用左右方向键对比优化前与优化后文本"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow="50"
-          aria-valuetext="优化前 50%，优化后 50%"
-        />
+
+        <div class="scanner-beam" aria-hidden="true"></div>
+        <input id="scannerRange" class="scanner-range" type="range" min="8" max="92" value="50" aria-label="拖动对比质检前后文本" />
       </div>
     </section>
 
-    <!-- Section 4: 五阶段连续流程（PC 左导航 + 右动态预览 / 移动端纵向折叠面板） -->
+    <!-- Section 4: 5-Stage Agent Relay Pipeline -->
     <section id="sec-pipeline" class="landing-section" data-reveal>
       <div class="sec-center-head">
         <div class="sec-eyebrow">AGENT RELAY PIPELINE</div>
-        <h2 class="sec-title">五阶段连续流程，每片<em class="serif-italic">独立上下文</em></h2>
-        <p class="muted">点击任一阶段查看对应的实际工作台预览；若有进行中的项目，左侧将同步真实进度状态（不会自动轮播打断阅读）。</p>
+        <h2 class="sec-title">五阶段分工，每片<em class="serif-italic">独立上下文</em></h2>
+        <p class="muted">告别单对话长上下文污染；规划与审稿可路由强推理模型，写作分片高并发执行。</p>
       </div>
 
-      <div class="pipeline-showcase">
-        <ol id="landingPipelineList" class="relay-flow" aria-label="五阶段论文写作流程">
-          <li class="relay-step is-selected" data-stage="plan" tabindex="0" role="button" aria-expanded="true">
-            <div class="relay-step-head">
-              <div class="relay-step-title-wrap">
-                <span class="relay-idx">01</span>
-                <h3>选题与大纲规划</h3>
-              </div>
-              <span class="relay-status" data-role="status">步骤 1/5</span>
-            </div>
-            <div class="relay-accordion-body">
-              <p>提炼研究缺口、创新点、动态术语表与全文一致性约束。</p>
-              <div class="relay-output">产出：章节大纲与术语约束</div>
-              <div class="relay-mobile-preview">四级大纲与目标字数已自动拆解，保留旧章 ID 防止改标题丢稿。</div>
-            </div>
-          </li>
-          <li class="relay-step" data-stage="literature" tabindex="0" role="button" aria-expanded="false">
-            <div class="relay-step-head">
-              <div class="relay-step-title-wrap">
-                <span class="relay-idx">02</span>
-                <h3>真实文献检索</h3>
-              </div>
-              <span class="relay-status" data-role="status">步骤 2/5</span>
-            </div>
-            <div class="relay-accordion-body">
-              <p>并发检索 OpenAlex / Crossref / Semantic Scholar，支持知网与 GB/T 7714 导入。</p>
-              <div class="relay-output">产出：可核验题录库</div>
-              <div class="relay-mobile-preview">按 DOI 优先去重，标注各数据源状态，未核验条目显式提醒。</div>
-            </div>
-          </li>
-          <li class="relay-step" data-stage="write" tabindex="0" role="button" aria-expanded="false">
-            <div class="relay-step-head">
-              <div class="relay-step-title-wrap">
-                <span class="relay-idx">03</span>
-                <h3>并发分片写作</h3>
-              </div>
-              <span class="relay-status" data-role="status">步骤 3/5</span>
-            </div>
-            <div class="relay-accordion-body">
-              <p>每片独立提示词与推荐文献编号，支持截断留痕、断线续看与任务取消。</p>
-              <div class="relay-output">产出：分节初稿与版本快照</div>
-              <div class="relay-mobile-preview">写入前自动留存快照；模型返回截断或错章时仅保存候选稿，保护原稿。</div>
-            </div>
-          </li>
-          <li class="relay-step" data-stage="review" tabindex="0" role="button" aria-expanded="false">
-            <div class="relay-step-head">
-              <div class="relay-step-title-wrap">
-                <span class="relay-idx">04</span>
-                <h3>审稿与机器质检</h3>
-              </div>
-              <span class="relay-status" data-role="status">步骤 4/5</span>
-            </div>
-            <div class="relay-accordion-body">
-              <p>检测跨节重复、术语混写、越界角标、数学区间豁免与论证边界风险。</p>
-              <div class="relay-output">产出：分级体检问题单</div>
-              <div class="relay-mobile-preview">区分引用编号与数学区间 [0, 1] / 数组下标，定位问题并给出可复核理由。</div>
-            </div>
-          </li>
-          <li class="relay-step" data-stage="edit" tabindex="0" role="button" aria-expanded="false">
-            <div class="relay-step-head">
-              <div class="relay-step-title-wrap">
-                <span class="relay-idx">05</span>
-                <h3>统合返修与导出</h3>
-              </div>
-              <span class="relay-status" data-role="status">步骤 5/5</span>
-            </div>
-            <div class="relay-accordion-body">
-              <p>按意见定点返修，引用重排压缩，导出高校级 Word（含原生公式与三线表）与 MD。</p>
-              <div class="relay-output">产出：可交付成稿与归档</div>
-              <div class="relay-mobile-preview">支持自动目录域、原生 OMML 公式、标准三线表与图文 ZIP 归档。</div>
-            </div>
-          </li>
-        </ol>
-
-        <div id="pipelinePreviewPane" class="pipeline-preview-pane" aria-live="polite">
-          <div class="pp-head">
-            <span id="ppTitle" class="pp-title">01 · 选题与大纲规划预览</span>
-            <span id="ppBadge" class="pill pill-ok">动态约束</span>
-          </div>
-          <div id="ppContent" class="pp-content"></div>
-        </div>
-      </div>
+      <ol id="landingPipelineList" class="relay-grid" aria-label="五阶段论文写作流程">
+        <li class="relay-card card relay-step" data-stage="plan">
+          <div class="relay-step-head"><div class="relay-idx">01</div><span class="relay-status" data-role="status">步骤 1/5</span></div>
+          <h3>选题与大纲规划</h3>
+          <p class="muted">提炼研究缺口、创新点、动态术语表与全文一致性约束。</p>
+        </li>
+        <li class="relay-card card relay-step" data-stage="literature">
+          <div class="relay-step-head"><div class="relay-idx">02</div><span class="relay-status" data-role="status">步骤 2/5</span></div>
+          <h3>真实文献检索</h3>
+          <p class="muted">并发检索 OpenAlex / Crossref / Semantic Scholar，支持知网与 GB/T 7714 粘贴导入。</p>
+        </li>
+        <li class="relay-card card relay-step" data-stage="write">
+          <div class="relay-step-head"><div class="relay-idx">03</div><span class="relay-status" data-role="status">步骤 3/5</span></div>
+          <h3>并发分片写作</h3>
+          <p class="muted">每片独立提示词与推荐文献编号，支持截断留痕、断线续看与任务取消。</p>
+        </li>
+        <li class="relay-card card relay-step" data-stage="review">
+          <div class="relay-step-head"><div class="relay-idx">04</div><span class="relay-status" data-role="status">步骤 4/5</span></div>
+          <h3>审稿与机器质检</h3>
+          <p class="muted">检测跨节重复、术语混写、越界角标、数学区间豁免与 AI 套话节奏。</p>
+        </li>
+        <li class="relay-card card relay-step" data-stage="edit">
+          <div class="relay-step-head"><div class="relay-idx">05</div><span class="relay-status" data-role="status">步骤 5/5</span></div>
+          <h3>统合返修与导出</h3>
+          <p class="muted">按意见定点返修，引用重排压缩，导出高校级 Word（含原生公式与三线表）与 Markdown。</p>
+        </li>
+      </ol>
 
       <div id="landingNextStep" class="relay-next-bar">
         <div class="relay-next-copy">
@@ -1104,11 +1001,11 @@
       </div>
 
       <details id="cfgAdvancedFold" class="adv-fold">
-        <summary>高级参数与分阶段模型覆盖（Base URL / 超时并发 / 推理与写作模型分离）</summary>
+        <summary>高级参数与分阶段独立通道（Base URL / 超时并发 / 五阶段独立网址、密钥与模型）</summary>
         <div class="adv-fold-body">
           <div class="form-grid" style="margin-top:8px">
             <div class="field span-2">
-              <label for="cfgBaseUrl">LLM Base URL（支持 /v1 或完整 /v1/responses 地址；公网模式需 https://）</label>
+              <label for="cfgBaseUrl">主接口 Base URL（支持 /v1 或完整 /v1/responses 地址；公网模式需 https://）</label>
               <input id="cfgBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
             </div>
             <div id="localOnlyTimeout" class="field">
@@ -1120,13 +1017,255 @@
               <input id="cfgConcurrency" type="number" min="1" max="10" />
             </div>
           </div>
-          <div style="font-size:12.5px;font-weight:600;margin:12px 0 8px;color:var(--text-soft)">分阶段模型覆盖（可选，留空继承主模型）</div>
-          <div class="form-grid">
-            <div class="field"><label for="cfgMPlan">规划 (plan)</label><input id="cfgMPlan" type="text" placeholder="如 deepseek-reasoner" /></div>
-            <div class="field"><label for="cfgMLit">文献 (literature)</label><input id="cfgMLit" type="text" /></div>
-            <div class="field"><label for="cfgMWrite">写作 (write)</label><input id="cfgMWrite" type="text" /></div>
-            <div class="field"><label for="cfgMReview">审稿 (review)</label><input id="cfgMReview" type="text" placeholder="如 deepseek-reasoner" /></div>
-            <div class="field"><label for="cfgMEdit">统合 (edit)</label><input id="cfgMEdit" type="text" /></div>
+          <div class="stage-cfg-head">
+            <span>五阶段独立模型与 API 通道</span>
+            <span class="muted">留空自动继承主通道；配置独立地址时请同时填写该阶段 API Key</span>
+          </div>
+          <div class="stage-cfg-list">
+            <div class="stage-cfg-card" data-stage-card="plan">
+              <div class="stage-cfg-top">
+                <label class="stage-cfg-name" for="cfgMPlan">1. 规划 <span class="muted">(plan)</span></label>
+                <span id="cfgStageBadge_plan" class="pill pill-muted stage-cfg-badge">继承主通道</span>
+              </div>
+              <div class="stage-cfg-main">
+                <input id="cfgMPlan" type="text" data-stage-model="plan" placeholder="模型名，如 deepseek-reasoner（留空继承主模型）" />
+                <button type="button" class="btn btn-secondary btn-xs" data-test-stage="plan">测试</button>
+              </div>
+              <details id="cfgStageFold_plan" class="stage-endpoint-fold">
+                <summary>独立接口地址、API Key 与协议</summary>
+                <div class="stage-endpoint-grid">
+                  <div class="field">
+                    <label for="cfgStageProv_plan">快捷填入服务商</label>
+                    <select id="cfgStageProv_plan" data-stage-provider="plan">
+                      <option value="">— 选择以快捷填入 —</option>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="qwen">通义千问</option>
+                      <option value="siliconflow">硅基流动</option>
+                      <option value="moonshot">Moonshot</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="ollama" class="stage-prov-ollama">本地 Ollama</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfgStageFmt_plan">接口协议</label>
+                    <select id="cfgStageFmt_plan" data-stage-fmt="plan">
+                      <option value="">继承主协议</option>
+                      <option value="auto">自动适配</option>
+                      <option value="responses">Responses (/v1/responses)</option>
+                      <option value="chat_completions">Chat Completions</option>
+                    </select>
+                  </div>
+                  <div class="field span-2">
+                    <label for="cfgStageUrl_plan">独立 Base URL</label>
+                    <input id="cfgStageUrl_plan" type="text" data-stage-url="plan" placeholder="留空继承主接口地址" />
+                  </div>
+                  <div class="field span-2">
+                    <label for="cfgStageKey_plan">独立 API Key</label>
+                    <input id="cfgStageKey_plan" type="password" data-stage-key="plan" placeholder="留空继承同源主密钥或保留已存密钥" autocomplete="off" />
+                  </div>
+                  <div class="stage-endpoint-foot span-2">
+                    <label class="checkbox-lbl"><input id="cfgStageClearKey_plan" type="checkbox" data-stage-clear="plan" /> 清除该阶段已存密钥</label>
+                    <span id="cfgStageTestRes_plan" class="muted stage-test-res"></span>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="stage-cfg-card" data-stage-card="literature">
+              <div class="stage-cfg-top">
+                <label class="stage-cfg-name" for="cfgMLit">2. 文献 <span class="muted">(literature)</span></label>
+                <span id="cfgStageBadge_literature" class="pill pill-muted stage-cfg-badge">继承主通道</span>
+              </div>
+              <div class="stage-cfg-main">
+                <input id="cfgMLit" type="text" data-stage-model="literature" placeholder="模型名（留空继承主模型）" />
+                <button type="button" class="btn btn-secondary btn-xs" data-test-stage="literature">测试</button>
+              </div>
+              <details id="cfgStageFold_literature" class="stage-endpoint-fold">
+                <summary>独立接口地址、API Key 与协议</summary>
+                <div class="stage-endpoint-grid">
+                  <div class="field">
+                    <label for="cfgStageProv_literature">快捷填入服务商</label>
+                    <select id="cfgStageProv_literature" data-stage-provider="literature">
+                      <option value="">— 选择以快捷填入 —</option>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="qwen">通义千问</option>
+                      <option value="siliconflow">硅基流动</option>
+                      <option value="moonshot">Moonshot</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="ollama" class="stage-prov-ollama">本地 Ollama</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfgStageFmt_literature">接口协议</label>
+                    <select id="cfgStageFmt_literature" data-stage-fmt="literature">
+                      <option value="">继承主协议</option>
+                      <option value="auto">自动适配</option>
+                      <option value="responses">Responses (/v1/responses)</option>
+                      <option value="chat_completions">Chat Completions</option>
+                    </select>
+                  </div>
+                  <div class="field span-2">
+                    <label for="cfgStageUrl_literature">独立 Base URL</label>
+                    <input id="cfgStageUrl_literature" type="text" data-stage-url="literature" placeholder="留空继承主接口地址" />
+                  </div>
+                  <div class="field span-2">
+                    <label for="cfgStageKey_literature">独立 API Key</label>
+                    <input id="cfgStageKey_literature" type="password" data-stage-key="literature" placeholder="留空继承同源主密钥或保留已存密钥" autocomplete="off" />
+                  </div>
+                  <div class="stage-endpoint-foot span-2">
+                    <label class="checkbox-lbl"><input id="cfgStageClearKey_literature" type="checkbox" data-stage-clear="literature" /> 清除该阶段已存密钥</label>
+                    <span id="cfgStageTestRes_literature" class="muted stage-test-res"></span>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="stage-cfg-card" data-stage-card="write">
+              <div class="stage-cfg-top">
+                <label class="stage-cfg-name" for="cfgMWrite">3. 写作 <span class="muted">(write)</span></label>
+                <span id="cfgStageBadge_write" class="pill pill-muted stage-cfg-badge">继承主通道</span>
+              </div>
+              <div class="stage-cfg-main">
+                <input id="cfgMWrite" type="text" data-stage-model="write" placeholder="模型名，如 deepseek-chat / gpt-4.1（留空继承主模型）" />
+                <button type="button" class="btn btn-secondary btn-xs" data-test-stage="write">测试</button>
+              </div>
+              <details id="cfgStageFold_write" class="stage-endpoint-fold">
+                <summary>独立接口地址、API Key 与协议</summary>
+                <div class="stage-endpoint-grid">
+                  <div class="field">
+                    <label for="cfgStageProv_write">快捷填入服务商</label>
+                    <select id="cfgStageProv_write" data-stage-provider="write">
+                      <option value="">— 选择以快捷填入 —</option>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="qwen">通义千问</option>
+                      <option value="siliconflow">硅基流动</option>
+                      <option value="moonshot">Moonshot</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="ollama" class="stage-prov-ollama">本地 Ollama</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfgStageFmt_write">接口协议</label>
+                    <select id="cfgStageFmt_write" data-stage-fmt="write">
+                      <option value="">继承主协议</option>
+                      <option value="auto">自动适配</option>
+                      <option value="responses">Responses (/v1/responses)</option>
+                      <option value="chat_completions">Chat Completions</option>
+                    </select>
+                  </div>
+                  <div class="field span-2">
+                    <label for="cfgStageUrl_write">独立 Base URL</label>
+                    <input id="cfgStageUrl_write" type="text" data-stage-url="write" placeholder="留空继承主接口地址" />
+                  </div>
+                  <div class="field span-2">
+                    <label for="cfgStageKey_write">独立 API Key</label>
+                    <input id="cfgStageKey_write" type="password" data-stage-key="write" placeholder="留空继承同源主密钥或保留已存密钥" autocomplete="off" />
+                  </div>
+                  <div class="stage-endpoint-foot span-2">
+                    <label class="checkbox-lbl"><input id="cfgStageClearKey_write" type="checkbox" data-stage-clear="write" /> 清除该阶段已存密钥</label>
+                    <span id="cfgStageTestRes_write" class="muted stage-test-res"></span>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="stage-cfg-card" data-stage-card="review">
+              <div class="stage-cfg-top">
+                <label class="stage-cfg-name" for="cfgMReview">4. 审稿 <span class="muted">(review)</span></label>
+                <span id="cfgStageBadge_review" class="pill pill-muted stage-cfg-badge">继承主通道</span>
+              </div>
+              <div class="stage-cfg-main">
+                <input id="cfgMReview" type="text" data-stage-model="review" placeholder="模型名，如 deepseek-reasoner（留空继承主模型）" />
+                <button type="button" class="btn btn-secondary btn-xs" data-test-stage="review">测试</button>
+              </div>
+              <details id="cfgStageFold_review" class="stage-endpoint-fold">
+                <summary>独立接口地址、API Key 与协议</summary>
+                <div class="stage-endpoint-grid">
+                  <div class="field">
+                    <label for="cfgStageProv_review">快捷填入服务商</label>
+                    <select id="cfgStageProv_review" data-stage-provider="review">
+                      <option value="">— 选择以快捷填入 —</option>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="qwen">通义千问</option>
+                      <option value="siliconflow">硅基流动</option>
+                      <option value="moonshot">Moonshot</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="ollama" class="stage-prov-ollama">本地 Ollama</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfgStageFmt_review">接口协议</label>
+                    <select id="cfgStageFmt_review" data-stage-fmt="review">
+                      <option value="">继承主协议</option>
+                      <option value="auto">自动适配</option>
+                      <option value="responses">Responses (/v1/responses)</option>
+                      <option value="chat_completions">Chat Completions</option>
+                    </select>
+                  </div>
+                  <div class="field span-2">
+                    <label for="cfgStageUrl_review">独立 Base URL</label>
+                    <input id="cfgStageUrl_review" type="text" data-stage-url="review" placeholder="留空继承主接口地址" />
+                  </div>
+                  <div class="field span-2">
+                    <label for="cfgStageKey_review">独立 API Key</label>
+                    <input id="cfgStageKey_review" type="password" data-stage-key="review" placeholder="留空继承同源主密钥或保留已存密钥" autocomplete="off" />
+                  </div>
+                  <div class="stage-endpoint-foot span-2">
+                    <label class="checkbox-lbl"><input id="cfgStageClearKey_review" type="checkbox" data-stage-clear="review" /> 清除该阶段已存密钥</label>
+                    <span id="cfgStageTestRes_review" class="muted stage-test-res"></span>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="stage-cfg-card" data-stage-card="edit">
+              <div class="stage-cfg-top">
+                <label class="stage-cfg-name" for="cfgMEdit">5. 统合 <span class="muted">(edit)</span></label>
+                <span id="cfgStageBadge_edit" class="pill pill-muted stage-cfg-badge">继承主通道</span>
+              </div>
+              <div class="stage-cfg-main">
+                <input id="cfgMEdit" type="text" data-stage-model="edit" placeholder="模型名（留空继承主模型）" />
+                <button type="button" class="btn btn-secondary btn-xs" data-test-stage="edit">测试</button>
+              </div>
+              <details id="cfgStageFold_edit" class="stage-endpoint-fold">
+                <summary>独立接口地址、API Key 与协议</summary>
+                <div class="stage-endpoint-grid">
+                  <div class="field">
+                    <label for="cfgStageProv_edit">快捷填入服务商</label>
+                    <select id="cfgStageProv_edit" data-stage-provider="edit">
+                      <option value="">— 选择以快捷填入 —</option>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="qwen">通义千问</option>
+                      <option value="siliconflow">硅基流动</option>
+                      <option value="moonshot">Moonshot</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="ollama" class="stage-prov-ollama">本地 Ollama</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfgStageFmt_edit">接口协议</label>
+                    <select id="cfgStageFmt_edit" data-stage-fmt="edit">
+                      <option value="">继承主协议</option>
+                      <option value="auto">自动适配</option>
+                      <option value="responses">Responses (/v1/responses)</option>
+                      <option value="chat_completions">Chat Completions</option>
+                    </select>
+                  </div>
+                  <div class="field span-2">
+                    <label for="cfgStageUrl_edit">独立 Base URL</label>
+                    <input id="cfgStageUrl_edit" type="text" data-stage-url="edit" placeholder="留空继承主接口地址" />
+                  </div>
+                  <div class="field span-2">
+                    <label for="cfgStageKey_edit">独立 API Key</label>
+                    <input id="cfgStageKey_edit" type="password" data-stage-key="edit" placeholder="留空继承同源主密钥或保留已存密钥" autocomplete="off" />
+                  </div>
+                  <div class="stage-endpoint-foot span-2">
+                    <label class="checkbox-lbl"><input id="cfgStageClearKey_edit" type="checkbox" data-stage-clear="edit" /> 清除该阶段已存密钥</label>
+                    <span id="cfgStageTestRes_edit" class="muted stage-test-res"></span>
+                  </div>
+                </div>
+              </details>
+            </div>
           </div>
         </div>
       </details>
@@ -1233,6 +1372,10 @@
             <label>平台模式最低启动额度（积分）</label>
             <input id="admMinCredits" type="number" min="0" max="10000000" step="100" />
           </div>
+          <div class="field">
+            <label>单用户每小时最大任务数（防刷限流）</label>
+            <input id="admRunRateLimit" type="number" min="1" max="200" step="1" />
+          </div>
         </div>
         <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;align-items:center">
           <label class="checkbox-lbl"><input id="admAllowSignup" type="checkbox" /> 开放新用户注册</label>
@@ -1240,6 +1383,78 @@
           <span id="admSmtpBadge" class="pill pill-muted"></span>
           <button id="btnAdminCleanup" class="btn btn-ghost btn-sm" type="button" style="margin-left:auto">🧹 清理过期数据</button>
           <button id="btnSaveAdminSettings" class="btn btn-primary btn-sm">保存参数</button>
+        </div>
+      </div>
+      <div id="admPlatformLlmCard" class="sub-card" style="margin:12px 0">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <strong style="font-size:13px">🔒 平台内置引擎与五阶段模型配置（仅管理员可见，保存即全站生效）</strong>
+          <span id="admPlatStatusPill" class="pill pill-muted">加载中…</span>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-bottom:10px">在此修改会加密存入数据库并立即覆盖环境变量默认值，无需登录服务器改 .env 或重启。普通用户仅可见「对外别名」。</div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="admPlatAlias">对外展示别名</label>
+            <input id="admPlatAlias" type="text" placeholder="文枢智能引擎" />
+          </div>
+          <div class="field">
+            <label for="admPlatModel">平台默认主模型</label>
+            <input id="admPlatModel" type="text" placeholder="gpt-4.1 / deepseek-chat" />
+          </div>
+          <div class="field span-2">
+            <label for="admPlatUrl">主接口 Base URL</label>
+            <input id="admPlatUrl" type="text" placeholder="https://api.openai.com/v1" />
+          </div>
+          <div class="field">
+            <label for="admPlatKey">主接口 API Key（留空保留已存密钥）</label>
+            <input id="admPlatKey" type="password" placeholder="sk-..." autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="admPlatFmt">主接口协议</label>
+            <select id="admPlatFmt">
+              <option value="auto">自动适配（优先 Responses）</option>
+              <option value="responses">Responses (/v1/responses)</option>
+              <option value="chat_completions">Chat Completions</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="admPlatTimeout">请求超时 (秒)</label>
+            <input id="admPlatTimeout" type="number" min="10" max="600" />
+          </div>
+          <div class="field">
+            <label for="admPlatConcurrency">并发写作数</label>
+            <input id="admPlatConcurrency" type="number" min="1" max="10" />
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 10px">
+          <label class="checkbox-lbl"><input id="admPlatClearKey" type="checkbox" /> 清除平台主 API Key</label>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span id="admPlatTestRes" class="muted" style="font-size:12px"></span>
+            <button id="btnAdmTestPlatform" type="button" class="btn btn-secondary btn-xs">测试主通道</button>
+          </div>
+        </div>
+
+        <details id="admPlatStagesFold" class="adv-fold" style="margin-bottom:8px">
+          <summary>五阶段独立模型与通道覆盖（规划 / 文献 / 写作 / 审稿 / 统合）</summary>
+          <div class="adv-fold-body">
+            <div class="stage-cfg-list">
+              <div class="stage-cfg-card"><div class="stage-cfg-top"><strong class="stage-cfg-name">1. 规划 (plan)</strong><button type="button" class="btn btn-secondary btn-xs" data-adm-test-stage="plan">测试</button></div><div class="stage-endpoint-grid" style="margin-top:4px"><div class="field"><label>模型名</label><input id="admStModel_plan" type="text" placeholder="留空继承主模型" /></div><div class="field"><label>协议</label><select id="admStFmt_plan"><option value="">继承主协议</option><option value="auto">自动适配</option><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select></div><div class="field span-2"><label>独立 Base URL</label><input id="admStUrl_plan" type="text" placeholder="留空继承主接口地址" /></div><div class="field span-2"><label>独立 API Key</label><input id="admStKey_plan" type="password" data-adm-stage-key="plan" placeholder="留空继承同源或保留已存" autocomplete="off" /></div><div class="stage-endpoint-foot span-2"><label class="checkbox-lbl"><input id="admStClear_plan" type="checkbox" /> 清除该阶段密钥</label><span id="admStTestRes_plan" class="muted stage-test-res"></span></div></div></div>
+              <div class="stage-cfg-card"><div class="stage-cfg-top"><strong class="stage-cfg-name">2. 文献 (literature)</strong><button type="button" class="btn btn-secondary btn-xs" data-adm-test-stage="literature">测试</button></div><div class="stage-endpoint-grid" style="margin-top:4px"><div class="field"><label>模型名</label><input id="admStModel_literature" type="text" placeholder="留空继承主模型" /></div><div class="field"><label>协议</label><select id="admStFmt_literature"><option value="">继承主协议</option><option value="auto">自动适配</option><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select></div><div class="field span-2"><label>独立 Base URL</label><input id="admStUrl_literature" type="text" placeholder="留空继承主接口地址" /></div><div class="field span-2"><label>独立 API Key</label><input id="admStKey_literature" type="password" data-adm-stage-key="literature" placeholder="留空继承同源或保留已存" autocomplete="off" /></div><div class="stage-endpoint-foot span-2"><label class="checkbox-lbl"><input id="admStClear_literature" type="checkbox" /> 清除该阶段密钥</label><span id="admStTestRes_literature" class="muted stage-test-res"></span></div></div></div>
+              <div class="stage-cfg-card"><div class="stage-cfg-top"><strong class="stage-cfg-name">3. 写作 (write)</strong><button type="button" class="btn btn-secondary btn-xs" data-adm-test-stage="write">测试</button></div><div class="stage-endpoint-grid" style="margin-top:4px"><div class="field"><label>模型名</label><input id="admStModel_write" type="text" placeholder="留空继承主模型" /></div><div class="field"><label>协议</label><select id="admStFmt_write"><option value="">继承主协议</option><option value="auto">自动适配</option><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select></div><div class="field span-2"><label>独立 Base URL</label><input id="admStUrl_write" type="text" placeholder="留空继承主接口地址" /></div><div class="field span-2"><label>独立 API Key</label><input id="admStKey_write" type="password" data-adm-stage-key="write" placeholder="留空继承同源或保留已存" autocomplete="off" /></div><div class="stage-endpoint-foot span-2"><label class="checkbox-lbl"><input id="admStClear_write" type="checkbox" /> 清除该阶段密钥</label><span id="admStTestRes_write" class="muted stage-test-res"></span></div></div></div>
+              <div class="stage-cfg-card"><div class="stage-cfg-top"><strong class="stage-cfg-name">4. 审稿 (review)</strong><button type="button" class="btn btn-secondary btn-xs" data-adm-test-stage="review">测试</button></div><div class="stage-endpoint-grid" style="margin-top:4px"><div class="field"><label>模型名</label><input id="admStModel_review" type="text" placeholder="留空继承主模型" /></div><div class="field"><label>协议</label><select id="admStFmt_review"><option value="">继承主协议</option><option value="auto">自动适配</option><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select></div><div class="field span-2"><label>独立 Base URL</label><input id="admStUrl_review" type="text" placeholder="留空继承主接口地址" /></div><div class="field span-2"><label>独立 API Key</label><input id="admStKey_review" type="password" data-adm-stage-key="review" placeholder="留空继承同源或保留已存" autocomplete="off" /></div><div class="stage-endpoint-foot span-2"><label class="checkbox-lbl"><input id="admStClear_review" type="checkbox" /> 清除该阶段密钥</label><span id="admStTestRes_review" class="muted stage-test-res"></span></div></div></div>
+              <div class="stage-cfg-card"><div class="stage-cfg-top"><strong class="stage-cfg-name">5. 统合 (edit)</strong><button type="button" class="btn btn-secondary btn-xs" data-adm-test-stage="edit">测试</button></div><div class="stage-endpoint-grid" style="margin-top:4px"><div class="field"><label>模型名</label><input id="admStModel_edit" type="text" placeholder="留空继承主模型" /></div><div class="field"><label>协议</label><select id="admStFmt_edit"><option value="">继承主协议</option><option value="auto">自动适配</option><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select></div><div class="field span-2"><label>独立 Base URL</label><input id="admStUrl_edit" type="text" placeholder="留空继承主接口地址" /></div><div class="field span-2"><label>独立 API Key</label><input id="admStKey_edit" type="password" data-adm-stage-key="edit" placeholder="留空继承同源或保留已存" autocomplete="off" /></div><div class="stage-endpoint-foot span-2"><label class="checkbox-lbl"><input id="admStClear_edit" type="checkbox" /> 清除该阶段密钥</label><span id="admStTestRes_edit" class="muted stage-test-res"></span></div></div></div>
+            </div>
+          </div>
+        </details>
+
+        <details id="admPlatPricingFold" class="adv-fold" style="margin-bottom:8px">
+          <summary>模型积分倍率自定义（JSON · 每 1000 tokens 折算积分）</summary>
+          <div class="adv-fold-body">
+            <textarea id="admPlatPricingJson" rows="4" class="mono" style="width:100%;margin-top:6px" placeholder='{"default":{"input":1.0,"output":2.0}}'></textarea>
+          </div>
+        </details>
+
+        <div style="text-align:right">
+          <button id="btnSaveAdminPlatform" type="button" class="btn btn-primary btn-sm">保存平台引擎配置</button>
         </div>
       </div>
       <div class="sub-card">
@@ -1646,8 +1861,8 @@
   <div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
 
   <div id="toast" class="toast"></div>
-  <script src="/js/utils.js?v=2.6.3"></script>
-  <script type="module" src="/js/app.js?v=2.6.3"></script>
-  <script src="/js/motion.js?v=2.6.3"></script>
+  <script src="/js/utils.js?v=2.6.4"></script>
+  <script type="module" src="/js/app.js?v=2.6.4"></script>
+  <script src="/js/motion.js?v=2.6.4"></script>
 </body>
 </html>

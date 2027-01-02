@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 from . import consistency, crypto, docprofiles, prompts, scholar, storage
+from .config import is_web_mode
 from .models import AbstractBundle, ResearchPlan, ReviewReport
 
 MIN_SECTION_CHARS = 80
@@ -266,6 +267,7 @@ def normalize_truncated_drafts(raw: Any, sections: list[dict[str, Any]] | None =
             "headings": headings,
             "heading": str(it.get("heading") or (headings[0] if headings else "")),
             "content": str(it.get("content") or ""),
+            "finish_reason": str(it.get("finish_reason") or "length"),
             "ts": float(it.get("ts") or time.time()),
         })
     return out
@@ -294,6 +296,7 @@ def append_truncated_draft(
     sections: list[dict[str, Any]] | None = None,
     content: str = "",
     stage: str = "write",
+    finish_reason: str = "length",
 ) -> dict[str, Any]:
     proj = _require_project(pid)
     all_secs = storage.list_sections(pid)
@@ -310,6 +313,7 @@ def append_truncated_draft(
         "headings": [str(s.get("heading") or "") for s in sec_list if s.get("heading")],
         "heading": str(sec_list[0].get("heading") or "") if sec_list else "",
         "content": str(content or ""),
+        "finish_reason": str(finish_reason or "length"),
         "ts": time.time(),
     }
     existing.append(entry)
@@ -1223,7 +1227,7 @@ def stage_prompt(
 
 
 # ------------------------------------------------------------------ Manifest
-def pipeline_manifest(pid: str) -> dict[str, Any]:
+def pipeline_manifest(pid: str, *, is_admin: bool = True) -> dict[str, Any]:
     proj = _require_project(pid)
     meta = proj.get("meta") or {}
     sections = storage.list_sections(pid)
@@ -1262,5 +1266,12 @@ def pipeline_manifest(pid: str) -> dict[str, Any]:
             "chars": sum(consistency.count_chars(s.get("content") or "") for s in sections),
             "target": int(proj.get("words") or 0),
         },
-        "usage": storage.summarize_usage(pid),
+        "usage": storage.summarize_usage(
+            pid,
+            mask_platform_alias=(
+                __import__("paperforge.billing", fromlist=["effective_platform_model_alias"]).effective_platform_model_alias()
+                if (is_web_mode() and not is_admin)
+                else None
+            ),
+        ),
     }
