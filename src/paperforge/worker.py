@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import secrets
+import socket
 import time
 from typing import Any
 
@@ -20,6 +23,7 @@ from .config import get_redis_url, validate_startup_config
 
 log = logging.getLogger(__name__)
 
+WORKER_ID = f"{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(4)}"
 WORKER_HEARTBEAT_KEY = "paperforge:worker:heartbeat"
 WORKER_HEARTBEAT_TTL = 45
 WORKER_HEARTBEAT_INTERVAL = 15
@@ -73,14 +77,14 @@ def check_worker_health(*, max_stale_seconds: float = WORKER_HEARTBEAT_STALE_SEC
 
 
 async def run_paperforge_job(_ctx: dict, job_id: str) -> None:
-    log.info("Executing PaperForge job %s", job_id)
-    await runner.execute_job(job_id)
+    log.info("Executing PaperForge job %s on worker %s", job_id, WORKER_ID)
+    await runner.execute_job(job_id, worker_id=WORKER_ID)
 
 
 async def on_startup(ctx: dict) -> None:
     validate_startup_config()
     storage.init_db()
-    recovered = storage.recover_stale_jobs()
+    recovered = storage.recover_stale_jobs(stale_seconds=120, force_all=False, worker_id=WORKER_ID)
     if recovered:
         log.warning("Recovered %d stale running job(s) on worker startup", recovered)
     redis_url = get_redis_url() or "redis://127.0.0.1:6379/0"

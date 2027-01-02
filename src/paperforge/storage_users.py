@@ -69,6 +69,7 @@ def create_user(
                 role=role if role in ("user", "admin") else "user",
                 is_active=1,
                 credit_balance=credits,
+                token_version=1,
                 created_at=ts,
                 updated_at=ts,
             )
@@ -100,6 +101,7 @@ def _decode_user(row: Any | None) -> dict[str, Any] | None:
     d = dict(row._mapping)
     d["is_active"] = bool(d["is_active"])
     d["credit_balance"] = int(d["credit_balance"] or 0)
+    d["token_version"] = int(d.get("token_version") or 1)
     return d
 
 
@@ -661,12 +663,34 @@ def promote_user_admin(user_id: str) -> dict[str, Any] | None:
     return get_user_by_id(user_id)
 
 
+def sum_job_credits(user_id: str, job_id: str) -> int:
+    """Return total credits deducted for a specific job directly via SQL SUM aggregation."""
+    if not user_id or not job_id:
+        return 0
+    with get_engine().connect() as conn:
+        total = conn.execute(
+            select(func.coalesce(func.sum(-credit_ledger.c.delta), 0)).where(
+                and_(
+                    credit_ledger.c.user_id == user_id,
+                    credit_ledger.c.job_id == job_id,
+                    credit_ledger.c.delta < 0,
+                )
+            )
+        ).scalar()
+    return int(total or 0)
+
+
 def update_user_password(user_id: str, password_hash: str) -> bool:
+    ts = now()
     with get_engine().begin() as conn:
         cur = conn.execute(
             update(users)
             .where(users.c.id == user_id)
-            .values(password_hash=password_hash, updated_at=now())
+            .values(
+                password_hash=password_hash,
+                token_version=users.c.token_version + 1,
+                updated_at=ts,
+            )
         )
     if cur.rowcount > 0:
         revoke_user_refresh_tokens(user_id)
@@ -676,11 +700,14 @@ def update_user_password(user_id: str, password_hash: str) -> bool:
 
 def set_user_active(user_id: str, is_active: bool) -> dict[str, Any] | None:
     ts = now()
+    vals: dict[str, Any] = {"is_active": int(bool(is_active)), "updated_at": ts}
+    if not is_active:
+        vals["token_version"] = users.c.token_version + 1
     with get_engine().begin() as conn:
         cur = conn.execute(
             update(users)
             .where(users.c.id == user_id)
-            .values(is_active=int(bool(is_active)), updated_at=ts)
+            .values(**vals)
         )
         if cur.rowcount == 0:
             return None

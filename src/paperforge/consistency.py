@@ -55,8 +55,29 @@ def _is_in_ranges(pos: int, ranges: list[tuple[int, int]]) -> bool:
     return False
 
 
+_CODE_IDENT_WORDS = frozenset({
+    "arr", "vec", "mat", "buf", "idx", "lst", "tbl", "row", "col", "dp",
+    "nums", "args", "argv", "ptr", "seq", "val", "ret", "tmp", "res", "obj",
+    "src", "dst", "data", "items", "list", "dict", "map", "grid", "cache",
+    "bufs", "keys", "vals", "mem", "regs", "node", "nodes", "edge", "edges",
+})
+
+
+def _mask_protected_spans(text: str) -> tuple[str, dict[str, str]]:
+    """Temporarily replace code blocks, inline code, and LaTeX math with placeholders."""
+    slots: dict[str, str] = {}
+
+    def _hold(m: re.Match[str]) -> str:
+        tok = f"\x00PS{len(slots)}\x00"
+        slots[tok] = m.group(0)
+        return tok
+
+    masked = _PROTECTED_SPAN_RE.sub(_hold, text or "")
+    return masked, slots
+
+
 def _is_programming_ident_before_bracket(prefix: str) -> bool:
-    """Return True for code subscripts (a[1], arr[2], A[1], obj.items[1]), False for proper nouns (ResNet[2], BERT[1])."""
+    """Return True for code subscripts (a[1], arr[2], A[1], obj.items[1]), False for prose/proper nouns (studies[1], ResNet[2])."""
     m = re.search(r"(\.?[A-Za-z_][A-Za-z0-9_]*)$", prefix)
     if not m:
         return False
@@ -68,9 +89,9 @@ def _is_programming_ident_before_bracket(prefix: str) -> bool:
         return True
     if "_" in raw:
         return True
-    if re.search(r"[A-Za-z]\d+$", raw):
+    if re.search(r"^[a-z]+\d+$", raw):
         return True
-    if raw.islower():
+    if raw.lower() in _CODE_IDENT_WORDS:
         return True
     return False
 
@@ -179,7 +200,7 @@ def check_consistency(
     )
 
     def _mask_canons(raw_text: str) -> str:
-        masked = raw_text or ""
+        masked, _ = _mask_protected_spans(raw_text or "")
         for idx, c_term in enumerate(canon_terms):
             masked = _term_pattern(c_term).sub(f"\x00CT{idx}\x00", masked)
         return masked
@@ -428,11 +449,9 @@ def check_consistency(
         if missing_cover:
             recommended_items.append(f"封面关键信息待补齐：{'、'.join(missing_cover)}（可在导出前填写或在 Word 中补填）")
 
-    unverified_cnt = sum(
-        1 for r in refs
-        if not str(r.get("authors") or "").strip()
-        and (not str(r.get("year") or "").strip() or (not str(r.get("source") or "").strip() and not str(r.get("url") or "").strip()))
-    )
+    from . import scholar
+
+    unverified_cnt = sum(1 for r in refs if scholar.is_ref_unverified(r))
     if unverified_cnt:
         recommended_items.append(f"已选文献中有 {unverified_cnt} 条题录要素不全（待核验），请核对作者、年份与出版来源")
 
@@ -474,13 +493,15 @@ def fix_terms_in_text(text: str, glossary: list[dict[str, Any]]) -> tuple[str, i
     if not text or not glossary:
         return text, 0
 
+    # Protect code blocks, inline code, and LaTeX math spans before glossary substitution (SCH-06)
+    protected, span_slots = _mask_protected_spans(text)
+
     canon_terms = sorted(
         {str(e.get("canonical") or "").strip() for e in glossary if str(e.get("canonical") or "").strip()},
         key=len,
         reverse=True,
     )
     placeholders: dict[str, str] = {}
-    protected = text
     for idx, canon in enumerate(canon_terms):
         pat = _term_pattern(canon)
 
@@ -508,10 +529,12 @@ def fix_terms_in_text(text: str, glossary: list[dict[str, Any]]) -> tuple[str, i
 
     for tok, orig in placeholders.items():
         protected = protected.replace(tok, orig)
+    for tok, orig in span_slots.items():
+        protected = protected.replace(tok, orig)
     return protected, total_repl
 
 
-def fix_terms(project_id: str) -> dict[str, Any]:
+def fix_terms(project_id: str, *, exclude_section_ids: set[str] | None = None) -> dict[str, Any]:
     """Unify terminology across all sections using the project's dynamic glossary."""
     proj = storage.get_project(project_id)
     if not proj:
@@ -524,6 +547,8 @@ def fix_terms(project_id: str) -> dict[str, Any]:
     modified = 0
     total_repl = 0
     for s in sections:
+        if exclude_section_ids and s["id"] in exclude_section_ids:
+            continue
         c0 = s.get("content") or ""
         c1, n = fix_terms_in_text(c0, glossary)
         if n > 0 and c1 != c0:
@@ -538,7 +563,12 @@ def fix_terms(project_id: str) -> dict[str, Any]:
 
 
 def strip_bad_citations(text: str, ref_count: int) -> str:
-    """Remove out-of-range citation numbers while keeping valid ones & non-citations intact."""
+    """Remove out-of-range citation numbers and invalid ranges while preserving appearance order.
+
+    Crucially, an out-of-range interval such as [1-99] (when ref_count=3) is NEVER truncated
+    into [1-3], because that would fabricate citations to unreferenced papers. Fully valid
+    groups like [3, 1] are kept verbatim so first-appearance renumbering sees the true order.
+    """
     if not text:
         return text
     ranges = _protected_ranges(text)
@@ -546,12 +576,38 @@ def strip_bad_citations(text: str, ref_count: int) -> str:
     def _repl(match: re.Match[str]) -> str:
         if _is_likely_non_citation(text, match, ranges):
             return match.group(0)
-        expanded, ok = _expand_citation_group(match.group(1))
-        if not ok:
+        raw = match.group(1)
+        parts = [p.strip() for p in re.split(r"[,，]", raw) if p.strip()]
+        if not parts:
             return match.group(0)
-        kept = [n for n in expanded if 1 <= n <= ref_count]
-        packed = compress_citation_numbers(kept)
-        return f"[{packed}]" if packed else ""
+        kept_parts: list[str] = []
+        removed_any = False
+        for part in parts:
+            rng = re.split(r"[\-–]", part)
+            if len(rng) == 2 and rng[0].strip().isdigit() and rng[1].strip().isdigit():
+                a, b = int(rng[0].strip()), int(rng[1].strip())
+                if 1 <= a <= b <= ref_count and (b - a) <= 200:
+                    kept_parts.append(f"{a}-{b}" if b > a else str(a))
+                elif (b - a) > 200 or a < 1 or a > b:
+                    removed_any = True
+                else:
+                    # Any endpoint exceeding ref_count invalidates the entire range segment
+                    removed_any = True
+            elif part.isdigit():
+                n = int(part)
+                if 1 <= n <= ref_count:
+                    kept_parts.append(str(n))
+                else:
+                    removed_any = True
+            else:
+                # Unparseable segment: leave bracket untouched instead of guessing
+                return match.group(0)
+        if not removed_any:
+            return match.group(0)
+        if not kept_parts:
+            return ""
+        deduped = list(dict.fromkeys(kept_parts))
+        return f"[{','.join(deduped)}]"
 
     return _BRACKET_RE.sub(_repl, text)
 

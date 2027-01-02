@@ -57,7 +57,7 @@ export function createEditorToolsModule(ctx) {
         hWrap.innerHTML = '';
       } else {
         hWrap.innerHTML = `<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">历史导出版本（保留最近 20 版）</div>
-          <table class="data-table">
+          <div class="table-wrap"><table class="data-table">
             <thead><tr><th>版本</th><th>格式</th><th>模板</th><th>字数</th><th>导出时间</th><th>下载</th></tr></thead>
             <tbody>${hist.map((h) => `<tr>
               <td>v${h.version}${h.is_draft ? ' <span class="pill pill-warn" style="font-size:10px">草稿</span>' : ''}</td>
@@ -67,7 +67,7 @@ export function createEditorToolsModule(ctx) {
               <td>${esc(U.formatTime ? U.formatTime(h.created_at) : '')}</td>
               <td><a href="${esc(h.download)}" class="btn btn-xs btn-ghost">下载</a></td>
             </tr>`).join('')}</tbody>
-          </table>`;
+          </table></div>`;
       }
     }
   }

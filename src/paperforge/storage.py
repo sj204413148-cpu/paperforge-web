@@ -49,7 +49,7 @@ _SECTION_MUTABLE = {
     "heading", "level", "target_words", "intent", "content", "status", "idx",
 }
 _JOB_MUTABLE = {
-    "status", "error", "cancel_requested", "finished_at", "billing_mode",
+    "status", "error", "cancel_requested", "finished_at", "billing_mode", "worker_id", "heartbeat_at",
 }
 _JOB_EVENT_LOCK = threading.Lock()
 
@@ -126,6 +126,16 @@ def _auto_upgrade_legacy_sqlite(eng: Engine) -> None:
             alter_stmts.append("ALTER TABLE token_usage ADD COLUMN job_id TEXT NOT NULL DEFAULT ''")
         if "billing_mode" not in cols:
             alter_stmts.append("ALTER TABLE token_usage ADD COLUMN billing_mode TEXT NOT NULL DEFAULT 'local'")
+    if "users" in existing_tables:
+        cols = {c["name"] for c in insp.get_columns("users")}
+        if "token_version" not in cols:
+            alter_stmts.append("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+    if "jobs" in existing_tables:
+        cols = {c["name"] for c in insp.get_columns("jobs")}
+        if "worker_id" not in cols:
+            alter_stmts.append("ALTER TABLE jobs ADD COLUMN worker_id TEXT NOT NULL DEFAULT ''")
+        if "heartbeat_at" not in cols:
+            alter_stmts.append("ALTER TABLE jobs ADD COLUMN heartbeat_at REAL")
     if alter_stmts:
         with eng.begin() as conn:
             for stmt in alter_stmts:
@@ -245,6 +255,7 @@ def list_projects(
     query: str = "",
     doc_type: str = "",
     status: str = "",
+    summary_only: bool = True,
 ) -> list[dict[str, Any]]:
     conds = _project_filters(user_id=user_id, query=query, doc_type=doc_type, status=status)
     stmt = select(projects)
@@ -257,7 +268,29 @@ def list_projects(
     )
     with get_engine().connect() as conn:
         rows = conn.execute(stmt).fetchall()
-    return [p for r in rows if (p := _decode_project(r)) is not None]
+    heavy_meta_keys = (
+        "outline_backups",
+        "outline_backup",
+        "orphaned_sections",
+        "pending_drafts",
+        "truncated_drafts",
+        "revision_ref_map",
+        "merge_receipts",
+    )
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        p = _decode_project(r)
+        if p is None:
+            continue
+        if summary_only:
+            p["material_chars"] = len(str(p.get("material") or ""))
+            p["material"] = ""
+            meta = dict(p.get("meta") or {})
+            for hk in heavy_meta_keys:
+                meta.pop(hk, None)
+            p["meta"] = meta
+        out.append(p)
+    return out
 
 
 def update_project(pid: str, patch: dict[str, Any]) -> dict[str, Any] | None:
@@ -466,7 +499,13 @@ def get_section_project_id(sid: str) -> str | None:
     return str(r[0]) if r else None
 
 
-def add_section_revision(sid: str, reason: str = "manual", keep_latest: int = 8) -> dict[str, Any] | None:
+def add_section_revision(
+    sid: str,
+    reason: str = "manual",
+    keep_latest: int = 8,
+    *,
+    snapshot_ref_ids: list[str] | None = None,
+) -> dict[str, Any] | None:
     sec = get_section(sid)
     if not sec:
         return None
@@ -480,7 +519,7 @@ def add_section_revision(sid: str, reason: str = "manual", keep_latest: int = 8)
             .order_by(section_revisions.c.created_at.desc())
             .limit(1)
         ).fetchone()
-        if latest and str(latest[0] or "") == content:
+        if latest and str(latest[0] or "") == content and snapshot_ref_ids is None:
             return None
         rev_id = new_id()
         ts = now()
@@ -509,7 +548,9 @@ def add_section_revision(sid: str, reason: str = "manual", keep_latest: int = 8)
     # Record the selected reference order at snapshot time so restoring later remaps citations accurately
     try:
         pid = str(sec["project_id"])
-        sel_ids = [r["id"] for r in list_references(pid, selected_only=True)]
+        sel_ids = list(snapshot_ref_ids) if snapshot_ref_ids is not None else [
+            r["id"] for r in list_references(pid, selected_only=True)
+        ]
         proj = get_project(pid)
         if proj is not None:
             rev_map = dict((proj.get("meta") or {}).get("revision_ref_map") or {})
@@ -568,6 +609,7 @@ def update_section(
     patch: dict[str, Any],
     *,
     snapshot_reason: str | None = None,
+    snapshot_ref_ids: list[str] | None = None,
 ) -> dict[str, Any] | None:
     clean = {k: v for k, v in patch.items() if k in _SECTION_MUTABLE}
     if not clean:
@@ -576,8 +618,9 @@ def update_section(
         prev = get_section(sid)
         prev_content = str((prev or {}).get("content") or "")
         new_content = str(clean["content"] or "")
-        if prev and len(prev_content.strip()) >= 20 and prev_content != new_content:
-            add_section_revision(sid, reason=snapshot_reason)
+        # Snapshot EVERY non-empty prior manuscript (including 1~19 char short notes)
+        if prev and prev_content.strip() and prev_content != new_content:
+            add_section_revision(sid, reason=snapshot_reason, snapshot_ref_ids=snapshot_ref_ids)
     clean["updated_at"] = now()
     with get_engine().begin() as conn:
         conn.execute(update(sections).where(sections.c.id == sid).values(**clean))
@@ -764,6 +807,8 @@ def create_job(
                 billing_mode=billing_mode,
                 error="",
                 cancel_requested=0,
+                worker_id="",
+                heartbeat_at=None,
                 started_at=ts,
                 finished_at=None,
                 updated_at=ts,
@@ -830,14 +875,117 @@ def mark_job_cancel_requested(job_id: str) -> bool:
         return cur.rowcount > 0
 
 
-def recover_stale_jobs(stale_seconds: int = 600) -> int:
-    """Mark only genuinely stale running jobs (no update/heartbeat within stale_seconds) as errored."""
+def is_job_cancel_requested(job_id: str) -> bool:
+    with get_engine().connect() as conn:
+        row = conn.execute(
+            select(jobs.c.cancel_requested, jobs.c.status).where(jobs.c.id == job_id)
+        ).fetchone()
+    if not row:
+        return False
+    return bool(row[0]) or str(row[1]) == "cancelled"
+
+
+def create_job_atomic(
+    project_id: str,
+    user_id: str,
+    stages: list[str],
+    options: dict[str, Any] | None = None,
+    *,
+    billing_mode: str = "local",
+    status: str = "queued",
+    max_user_jobs: int | None = None,
+) -> dict[str, Any]:
+    """Atomically verify project & user concurrency quotas and insert a job under DB lock."""
+    from .db_schema import users as users_tbl
+
+    eng = get_engine()
+    jid = new_id()
     ts = now()
-    cutoff = ts - max(60, int(stale_seconds))
+    is_pg = eng.dialect.name == "postgresql"
+    is_sqlite = eng.dialect.name == "sqlite"
+
+    with eng.connect() as conn:
+        if is_sqlite:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        else:
+            conn.begin()
+        try:
+            if is_pg:
+                conn.execute(select(projects.c.id).where(projects.c.id == project_id).with_for_update()).fetchone()
+                if max_user_jobs is not None:
+                    conn.execute(select(users_tbl.c.id).where(users_tbl.c.id == user_id).with_for_update()).fetchone()
+
+            proj_active = conn.execute(
+                select(func.count()).select_from(jobs).where(
+                    and_(jobs.c.project_id == project_id, jobs.c.status.in_(("queued", "running")))
+                )
+            ).scalar()
+            if int(proj_active or 0) > 0:
+                raise RuntimeError("该项目已有正在运行的任务，请等待完成或先取消")
+
+            if max_user_jobs is not None:
+                user_active = conn.execute(
+                    select(func.count()).select_from(jobs).where(
+                        and_(jobs.c.user_id == user_id, jobs.c.status.in_(("queued", "running")))
+                    )
+                ).scalar()
+                if int(user_active or 0) >= int(max_user_jobs):
+                    raise RuntimeError(f"您同时最多可运行 {max_user_jobs} 个写作任务，请等待当前任务完成或取消后再试")
+
+            conn.execute(
+                insert(jobs).values(
+                    id=jid,
+                    project_id=project_id,
+                    user_id=user_id,
+                    stages=json.dumps(stages, ensure_ascii=False),
+                    options=json.dumps(options or {}, ensure_ascii=False),
+                    status=status,
+                    billing_mode=billing_mode,
+                    error="",
+                    cancel_requested=0,
+                    worker_id="",
+                    heartbeat_at=None,
+                    started_at=ts,
+                    finished_at=None,
+                    updated_at=ts,
+                )
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    rec = get_job(jid)
+    assert rec is not None
+    return rec
+
+
+def recover_stale_jobs(
+    stale_seconds: int = 120,
+    *,
+    force_all: bool = False,
+    worker_id: str | None = None,
+) -> int:
+    """Recover stale running jobs without killing healthy jobs owned by other workers.
+
+    - force_all=True: only for single-process local startup recovery.
+    - force_all=False: recover jobs whose lease heartbeat (or updated_at fallback) expired,
+      or jobs explicitly belonging to the restarting worker_id.
+    """
+    ts = now()
     with get_engine().begin() as conn:
+        if force_all:
+            cond = jobs.c.status == "running"
+        else:
+            cutoff = ts - max(30, int(stale_seconds))
+            last_alive = func.coalesce(jobs.c.heartbeat_at, jobs.c.updated_at)
+            if worker_id:
+                cond = and_(jobs.c.status == "running", (last_alive < cutoff) | (jobs.c.worker_id == worker_id))
+            else:
+                cond = and_(jobs.c.status == "running", last_alive < cutoff)
         cur = conn.execute(
             update(jobs)
-            .where(and_(jobs.c.status == "running", jobs.c.updated_at < cutoff))
+            .where(cond)
             .values(
                 status="error",
                 error="服务重启或超时导致任务中断，已完成章节已保留，可继续从剩余阶段重跑。",
@@ -938,6 +1086,7 @@ from .storage_users import (  # noqa: E402,F401,F403
     revoke_refresh_token,
     revoke_user_refresh_tokens,
     set_user_active,
+    sum_job_credits,
     touch_api_token,
     update_user_password,
     upsert_system_settings,

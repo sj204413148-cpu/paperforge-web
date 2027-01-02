@@ -11,7 +11,7 @@ import re
 import time
 from typing import Any
 
-from . import consistency, docprofiles, prompts, scholar, storage
+from . import consistency, crypto, docprofiles, prompts, scholar, storage
 from .models import AbstractBundle, ResearchPlan, ReviewReport
 
 MIN_SECTION_CHARS = 80
@@ -622,9 +622,18 @@ def sync_citations_after_ref_change(
             restore_tag_map=restore_tag_map,
         )
         if c1 != c0:
-            storage.update_section(s["id"], {"content": c1}, snapshot_reason="ref_sync")
+            storage.update_section(
+                s["id"],
+                {"content": c1},
+                snapshot_reason="ref_sync",
+                snapshot_ref_ids=old_selected_ids,
+            )
             modified += 1
-    storage.update_project_meta(pid, {"review_stale": True})
+    meta_upd: dict[str, Any] = {"review_stale": True, "edit_stale": True}
+    storage.update_project_meta(pid, meta_upd)
+    proj_now = storage.get_project(pid)
+    if proj_now and proj_now.get("status") == "ready":
+        storage.update_project(pid, {"status": "written"})
     return {"modified_sections": modified, "changed": modified > 0}
 
 
@@ -722,15 +731,34 @@ async def run_literature_search(
         raise ValueError("请提供至少一条检索式")
 
     sem = asyncio.Semaphore(3)
+    custom_search_patched = scholar.search_all is not getattr(scholar, "_ORIG_SEARCH_ALL", None)
+    failed_queries = 0
+    source_errors: dict[str, str] = {}
 
     async def _one(q: str) -> list[dict[str, Any]]:
+        nonlocal failed_queries
         async with sem:
             try:
-                return await scholar.search_all(q, limit=max(10, limit))
-            except Exception:
+                if custom_search_patched:
+                    return await scholar.search_all(q, limit=max(10, limit))
+                sres = await scholar.search_all_with_meta(q, limit=max(10, limit))
+                srcs = sres.get("sources") or {}
+                if srcs and all(v.get("status") not in ("ok", "empty") for v in srcs.values()):
+                    failed_queries += 1
+                    for sn, sv in srcs.items():
+                        source_errors[sn] = str(sv.get("error") or sv.get("status") or "error")[:120]
+                else:
+                    for sn, sv in srcs.items():
+                        if sv.get("status") not in ("ok", "empty") and sn not in source_errors:
+                            source_errors[sn] = str(sv.get("error") or sv.get("status") or "error")[:120]
+                return list(sres.get("items") or [])
+            except Exception as exc:
+                failed_queries += 1
+                source_errors["search"] = str(exc)[:120] or exc.__class__.__name__
                 return []
 
     batches = await asyncio.gather(*(_one(q) for q in queries))
+    all_sources_failed = bool(queries) and (failed_queries == len(queries))
     pool = scholar.dedup_references([r for b in batches for r in b])
 
     existing_keys = {re.sub(r"\W", "", (r.get("title") or "").lower())[:80]
@@ -754,15 +782,29 @@ async def run_literature_search(
         added += 1
         selected_added += int(pick)
 
+    storage.update_project_meta(pid, {"literature": {
+        "queries": queries, "keep_criteria": keep_criteria, "drop_criteria": drop_criteria,
+        "applied_filters": applied_filters,
+        "searched_at": time.time(),
+        "source_errors": source_errors,
+        "all_sources_failed": all_sources_failed,
+    }})
+
     return {
         "added": added,
         "selected_added": selected_added,
         "filtered_out": filtered_out,
         "applied_filters": applied_filters,
         "skipped": False,
+        "all_sources_failed": all_sources_failed,
+        "source_errors": source_errors,
         "queries": queries,
         "total": len(storage.list_references(pid)),
-        "note": "已按相关性及可执行筛选条件自动勾选前若干篇，其余已入库未勾选，可在文献库中调整。",
+        "note": (
+            "所有文献数据源均连接失败或受限，请稍后重试或手动导入题录。"
+            if all_sources_failed
+            else "已按相关性及可执行筛选条件自动勾选前若干篇，其余已入库未勾选，可在文献库中调整。"
+        ),
     }
 
 
@@ -810,18 +852,20 @@ def build_tasks(
     targets = sections
     if section_ids:
         wanted = set(section_ids)
-        targets = [s for s in sections if s["id"] in wanted]
-    elif only_empty:
-        # Never overwrite non-empty short drafts (1, 79, or 80 chars are all preserved!)
-        targets = [s for s in sections if consistency.count_chars(s.get("content") or "") == 0]
+        targets = [s for s in targets if s["id"] in wanted]
+    if only_empty:
+        # Intersect with section_ids; never overwrite non-empty short drafts (1, 79, or 80 chars preserved!)
+        targets = [s for s in targets if consistency.count_chars(s.get("content") or "") == 0]
     if not targets:
         return []
 
+    ref_snapshot_ids = [r["id"] for r in refs]
     tasks = []
     for gi, group in enumerate(_group_sections(targets, max(1, min(group_size, 6))), 1):
         query = " ".join(f"{s['heading']} {s.get('intent', '')}" for s in group)
         # Rank across ALL selected refs (including #41+), preserving real 1-based reference indices
         recommended = _recommend_refs(refs, f"{proj.get('title', '')} {query}", k=8)
+        baselines = {s["id"]: crypto.sha256_hex(s.get("content") or "")[:16] for s in group}
         tasks.append({
             "task_id": f"T{gi}",
             "stage": "write",
@@ -830,6 +874,8 @@ def build_tasks(
                 {"id": s["id"], "heading": s["heading"], "level": s["level"], "words": s["target_words"]}
                 for s in group
             ],
+            "ref_snapshot_ids": ref_snapshot_ids,
+            "section_baselines": baselines,
             "word_budget": sum(int(s["target_words"]) for s in group),
             "recommended_refs": recommended,
             "system": prompts.system_prompt("write"),
@@ -845,15 +891,25 @@ def merge_results(
     auto_fix_terms: bool = False,
     *,
     allowed_section_ids: set[str] | list[str] | None = None,
+    baseline_hashes: dict[str, str] | None = None,
+    only_empty: bool = False,
+    source_ref_ids: list[str] | None = None,
+    check_replay: bool = False,
 ) -> dict[str, Any]:
     proj = _require_project(pid)
     sections = storage.list_sections(pid)
+    cur_ref_ids = [r["id"] for r in storage.list_references(pid, selected_only=True)]
     allowed_set = set(allowed_section_ids) if allowed_section_ids is not None else None
-    filled: list[dict[str, Any]] = []
+    filled_by_id: dict[str, dict[str, Any]] = {}
     unknown: list[str] = []
     rejected: list[str] = []
     ambiguous: list[str] = []
+    conflicts: list[str] = []
     pending_drafts: list[dict[str, Any]] = []
+    meta_now = dict(proj.get("meta") or {})
+    merge_receipts: dict[str, str] = dict(meta_now.get("merge_receipts") or {})
+    receipts_dirty = False
+    actually_wrote = False
 
     for md in results:
         parts = split_markdown_sections(md)
@@ -887,34 +943,102 @@ def merge_results(
                 continue
             if consistency.count_chars(body) < 30:
                 continue
+
+            # Remap citations if reference order changed while the task was in flight (PF-02)
+            if source_ref_ids is not None and source_ref_ids != cur_ref_ids:
+                body = remap_text_between_ref_lists(body, source_ref_ids, cur_ref_ids)
+
+            fresh = storage.get_section(target["id"]) or target
+            cur_content = str(fresh.get("content") or "")
+            cur_hash = crypto.sha256_hex(cur_content)[:16]
+            body_hash = crypto.sha256_hex(body)[:16]
+
+            # Protect concurrent human edits or short drafts written while only_empty task was in flight (PF-01)
+            if (only_empty and cur_content.strip()) or (
+                baseline_hashes and target["id"] in baseline_hashes and cur_hash != baseline_hashes[target["id"]]
+            ):
+                conflicts.append(target["heading"])
+                pending_drafts.append({
+                    "id": storage.new_id(),
+                    "heading": target["heading"],
+                    "target_id": target["id"],
+                    "reason": "conflict",
+                    "content": body,
+                    "ts": time.time(),
+                })
+                continue
+
+            # Protect against replayed external Mode B payloads overwriting newer manual edits (PF-01)
+            fp = crypto.sha256_hex(f"{target['id']}::{body}")[:16]
+            if check_replay and fp in merge_receipts:
+                if cur_hash == merge_receipts[fp]:
+                    filled_by_id[target["id"]] = {
+                        "id": target["id"],
+                        "heading": target["heading"],
+                        "words": consistency.count_chars(cur_content),
+                        "replayed": True,
+                    }
+                    continue
+                conflicts.append(target["heading"])
+                pending_drafts.append({
+                    "id": storage.new_id(),
+                    "heading": target["heading"],
+                    "target_id": target["id"],
+                    "reason": "replayed_conflict",
+                    "content": body,
+                    "ts": time.time(),
+                })
+                continue
+
             storage.update_section(
                 target["id"],
                 {"content": body, "status": "done"},
                 snapshot_reason="ai_write",
             )
-            filled.append({"id": target["id"], "heading": target["heading"],
-                           "words": consistency.count_chars(body)})
+            actually_wrote = True
+            merge_receipts[fp] = body_hash
+            receipts_dirty = True
+            filled_by_id[target["id"]] = {
+                "id": target["id"],
+                "heading": target["heading"],
+                "words": consistency.count_chars(body),
+            }
 
+    meta_updates: dict[str, Any] = {}
     if pending_drafts:
-        meta = dict(proj.get("meta") or {})
-        existing_pending = normalize_pending_drafts(meta.get("pending_drafts"))
+        existing_pending = normalize_pending_drafts(meta_now.get("pending_drafts"))
         existing_pending.extend(pending_drafts)
-        storage.update_project_meta(pid, {"pending_drafts": existing_pending[-20:]})
+        meta_updates["pending_drafts"] = existing_pending[-20:]
+    if receipts_dirty:
+        if len(merge_receipts) > 120:
+            keep = list(merge_receipts.keys())[-120:]
+            merge_receipts = {k: merge_receipts[k] for k in keep}
+        meta_updates["merge_receipts"] = merge_receipts
+    if actually_wrote:
+        meta_updates["written_at"] = time.time()
+        meta_updates["review_stale"] = True
+        meta_updates["edit_stale"] = True
+    if meta_updates:
+        storage.update_project_meta(pid, meta_updates)
 
     fixed = consistency.fix_terms(pid) if auto_fix_terms else None
     latest = storage.list_sections(pid)
     missing = [s["heading"] for s in latest
                if consistency.count_chars(s.get("content") or "") < MIN_SECTION_CHARS]
-    if filled:
+    if actually_wrote:
         if not missing:
             storage.update_project(pid, {"status": "written"})
-        storage.update_project_meta(pid, {"written_at": time.time(), "review_stale": True})
+        elif proj.get("status") == "ready":
+            storage.update_project(pid, {"status": "written"})
+    filled_list = list(filled_by_id.values())
     return {
-        "filled": len(filled),
-        "detail": filled,
+        "filled": len(filled_list),
+        "filled_ids": list(filled_by_id.keys()),
+        "detail": filled_list,
         "unknown_headings": unknown,
         "rejected_headings": rejected,
         "ambiguous_headings": ambiguous,
+        "conflict_headings": conflicts,
         "missing": missing,
         "total_chars": sum(consistency.count_chars(s.get("content") or "") for s in latest),
         "term_fix": fixed,
@@ -931,16 +1055,26 @@ def quality_check(pid: str) -> dict[str, Any]:
 
 def apply_review(pid: str, data: dict[str, Any], machine: dict[str, Any] | None = None) -> dict[str, Any]:
     _require_project(pid)
+    sections = storage.list_sections(pid)
+    if not any((s.get("content") or "").strip() for s in sections):
+        raise ValueError("正文尚未写作，无法提交审稿结论")
+    if not isinstance(data, dict):
+        raise ValueError("审稿报告格式无效：必须为 JSON 对象")
+    raw_verdict = str(data.get("verdict") or "").strip().lower()
+    if raw_verdict not in ("pass", "revise"):
+        raise ValueError("审稿报告无效：必须明确给出 verdict（pass 或 revise）")
     issues = []
-    for it in (data or {}).get("issues") or []:
+    for it in data.get("issues") or []:
         if isinstance(it, dict):
             sev = str(it.get("severity") or "warning").lower()
             it = {**it, "severity": sev if sev in ("error", "warning", "info") else "warning"}
             issues.append(it)
-    verdict = str((data or {}).get("verdict") or "").lower()
+    summary = str(data.get("summary") or "").strip()
+    if not summary and not issues:
+        raise ValueError("审稿报告无效：必须包含审稿总评（summary）或具体问题列表（issues）")
     report = ReviewReport.model_validate({
-        "verdict": verdict if verdict in ("pass", "revise") else ("revise" if issues else "pass"),
-        "summary": str((data or {}).get("summary") or ""),
+        "verdict": raw_verdict,
+        "summary": summary,
         "issues": issues,
     })
     machine = machine if machine is not None else quality_check(pid)
@@ -948,7 +1082,7 @@ def apply_review(pid: str, data: dict[str, Any], machine: dict[str, Any] | None 
         k: machine.get(k) for k in ("total_chars", "completion", "cited_count", "reference_count",
                                      "bad_citations", "issues")
     }, "reviewed_at": time.time()}
-    storage.update_project_meta(pid, {"review": payload, "review_stale": False})
+    storage.update_project_meta(pid, {"review": payload, "review_stale": False, "edit_stale": True})
     storage.update_project(pid, {"status": "reviewed"})
     return payload
 
@@ -996,11 +1130,18 @@ def renumber_citations(pid: str) -> dict[str, Any]:
     return {"changed": changed, "cited": len(order), "uncited": len(rest)}
 
 
-def finalize_text(pid: str, auto_fix_terms: bool = True) -> dict[str, Any]:
-    term = consistency.fix_terms(pid) if auto_fix_terms else None
+def finalize_text(
+    pid: str,
+    auto_fix_terms: bool = True,
+    *,
+    exclude_section_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    term = consistency.fix_terms(pid, exclude_section_ids=exclude_section_ids) if auto_fix_terms else None
     ref_count = len(storage.list_references(pid, selected_only=True))
     stripped = 0
     for s in storage.list_sections(pid):
+        if exclude_section_ids and s["id"] in exclude_section_ids:
+            continue
         c0 = s.get("content") or ""
         c1 = consistency.strip_bad_citations(c0, ref_count)
         if c1 != c0:
@@ -1030,15 +1171,17 @@ def apply_edit(pid: str, sections_map: dict[str, str], abstract: dict[str, Any] 
     if abstract:
         storage.update_project_meta(pid, {"abstract": AbstractBundle.model_validate(abstract).model_dump()})
     fin = finalize_text(pid, auto_fix_terms)
-    storage.update_project_meta(pid, {"edited_at": time.time()})
+    storage.update_project_meta(pid, {"edited_at": time.time(), "edit_stale": False})
     latest_proj = _require_project(pid)
     latest_meta = latest_proj.get("meta") or {}
     latest_secs = storage.list_sections(pid)
-    total_chars = sum(consistency.count_chars(s.get("content") or "") for s in latest_secs)
+    all_secs_done = bool(latest_secs) and all(
+        consistency.count_chars(s.get("content") or "") >= MIN_SECTION_CHARS for s in latest_secs
+    )
     has_pending_revs = bool(latest_meta.get("pending_revisions"))
     has_abs = bool(str((latest_meta.get("abstract") or {}).get("abstract_zh") or "").strip())
     need_abs = str(proj.get("doc_type") or "") == "毕业初稿"
-    if total_chars >= 30 and not has_pending_revs and (has_abs or not need_abs):
+    if all_secs_done and not has_pending_revs and (has_abs or not need_abs):
         storage.update_project(pid, {"status": "ready"})
     return {"updated": updated, "unknown": unknown, **fin}
 
@@ -1088,6 +1231,7 @@ def pipeline_manifest(pid: str) -> dict[str, Any]:
     written = sum(1 for s in sections if consistency.count_chars(s.get("content") or "") >= MIN_SECTION_CHARS)
     min_refs = min_refs_for_project(proj)
     review_stale = bool(meta.get("review_stale"))
+    edit_stale = bool(meta.get("edit_stale") or review_stale)
 
     status = {
         "plan": "done" if meta.get("plan") and sections else "ready",
@@ -1096,7 +1240,7 @@ def pipeline_manifest(pid: str) -> dict[str, Any]:
                   else (f"{written}/{len(sections)}" if written else ("ready" if sections else "blocked"))),
         "review": ("stale" if (meta.get("review") and review_stale)
                    else ("done" if meta.get("review") else ("ready" if written else "blocked"))),
-        "edit": ("stale" if (meta.get("edited_at") and review_stale)
+        "edit": ("stale" if (meta.get("edited_at") and edit_stale)
                  else ("done" if meta.get("edited_at") else ("ready" if written else "blocked"))),
     }
     stages = [{"key": k, **prompts.role_info(k), "status": status[k]} for k in prompts.ROLES]
@@ -1106,6 +1250,7 @@ def pipeline_manifest(pid: str) -> dict[str, Any]:
         "status": proj.get("status"),
         "min_refs": min_refs,
         "review_stale": review_stale,
+        "edit_stale": edit_stale,
         "has_outline_backup": bool(meta.get("outline_backups") or (meta.get("outline_backup") or {}).get("sections")),
         "outline_backup_count": len(meta.get("outline_backups") or ([meta["outline_backup"]] if (meta.get("outline_backup") or {}).get("sections") else [])),
         "orphaned_count": len(meta.get("orphaned_sections") or []),

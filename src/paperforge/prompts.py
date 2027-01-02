@@ -378,13 +378,13 @@ def build_review_prompt(
     plan = plan_of(project)
     total = sum(len(s.get("content") or "") for s in sections)
     if total <= full_text_limit:
-        body = "\n\n".join(f"### {s['heading']}\n{s.get('content') or '（空）'}" for s in sections)
+        body = "\n\n".join(f"### {s['heading']}\n{scrub_pii(s.get('content') or '（空）')}" for s in sections)
         body_label = "【全文】"
     else:
         per_sec_budget = max(550, min(1400, full_text_limit // max(1, len(sections))))
         chunks = []
         for s in sections:
-            c = s.get("content") or ""
+            c = scrub_pii(s.get("content") or "")
             excerpt = _extract_section_evidence_digest(c, budget=per_sec_budget) if c else "（空）"
             chunks.append(f"### {s['heading']}\n{excerpt}")
         body = "\n\n".join(chunks)
@@ -467,7 +467,7 @@ def build_section_revision_prompt(
 {issue_txt}
 
 【现有正文】
-{section.get('content') or '（空）'}
+{scrub_pii(section.get('content') or '（空）')}
 
 【返修要求】
 1. 逐条落实审稿意见；未被指出问题的内容尽量保留原意与表述。
@@ -491,11 +491,11 @@ def build_abstract_prompt(project: dict[str, Any], sections: list[dict[str, Any]
     plan = plan_of(project)
     total = sum(len(s.get("content") or "") for s in sections)
     if total <= 16000:
-        body = "\n\n".join(f"### {s['heading']}\n{s.get('content') or ''}" for s in sections)
+        body = "\n\n".join(f"### {s['heading']}\n{scrub_pii(s.get('content') or '')}" for s in sections)
     else:
         per_sec = max(500, min(1400, 15500 // max(1, len(sections))))
         body = "\n\n".join(
-            f"### {s['heading']}\n{_extract_section_evidence_digest(s.get('content') or '', budget=per_sec)}"
+            f"### {s['heading']}\n{_extract_section_evidence_digest(scrub_pii(s.get('content') or ''), budget=per_sec)}"
             for s in sections
         )
     owner = str(project.get("user_id") or "local")
@@ -551,7 +551,7 @@ def build_edit_stage_prompt(
     outline = outline_text(sections)
     if mode == "manual":
         body_block = "\n\n".join(
-            f"### {s['heading']}（约 {len((s.get('content') or '').strip())} 字符）\n{s.get('content') or '（空）'}"
+            f"### {s['heading']}（约 {len((s.get('content') or '').strip())} 字符）\n{scrub_pii(s.get('content') or '（空）')}"
             for s in sections
         )
         task_1 = f"1. 对存在问题的章节逐条返修（以下已附上全部章节正文），保留有效引用角标（编号 1-{ref_count}），遵守术语表与全文约束，不编造数据。"
@@ -632,13 +632,13 @@ def build_polish_prompt(
 【修改目标】{goal}
 
 【上文参考（只读，不要输出）】
-{context_before[-300:] or '（无）'}
+{scrub_pii(context_before[-300:]) or '（无）'}
 
 【待修改片段】
-{selected_text}
+{scrub_pii(selected_text)}
 
 【下文参考（只读，不要输出）】
-{context_after[:300] or '（无）'}
+{scrub_pii(context_after[:300]) or '（无）'}
 
 【硬性要求】
 1. 仅输出修改后的片段正文，不要加引号、不要标题、不要开场白或修改说明。
@@ -662,7 +662,7 @@ def build_continue_prompt(
 【章节】{section.get('heading', '')}（目标约 {section.get('target_words', 800)} 字）{ref_block}
 
 【已生成的残稿末尾】
-{draft_text[-2200:]}
+{scrub_pii(draft_text[-2200:])}
 
 【硬性要求】
 1. 直接从断点之后续写，不要重复前面已经写出的句子。

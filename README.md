@@ -1,4 +1,4 @@
-# 文枢（PaperForge v2.6.2）· 通用多智能体学术写作工作台（Web SaaS + Local 双模式）
+# 文枢（PaperForge v2.6.3）· 通用多智能体学术写作工作台（Web SaaS + Local 双模式）
 
 基于五阶段状态机（`plan → literature → write → review → edit`）重构的通用多智能体科研写作系统，支持**内置异步多智能体 (Mode A)** 与 **外部 Agent 标准协议 (Mode B)** 双模式无缝混用，并内置 **Local 单机模式 / Web 公网多用户 SaaS 模式** 一键切换。
 
@@ -124,26 +124,40 @@ CROSSREF_MAILTO=you@example.com
 ```text
 paperforge-web/
 ├── src/paperforge/
-│   ├── api.py           # FastAPI 路由与 SSE 推流
-│   ├── cli.py           # paperforge serve 命令行入口
-│   ├── config.py        # 配置优先级与 safe_child_path 安全校验
-│   ├── consistency.py   # 全学科动态术语、重复、引用与文风检测
-│   ├── docprofiles.py   # 7 种中文学术文种档案
-│   ├── docs_io.py       # .docx/.pdf/.txt/.md 解析与 PII 脱敏
-│   ├── exporter.py      # 规范 Word (.docx) 与 Markdown 导出
-│   ├── llm.py           # 异步 OpenAI 兼容客户端（重试/限流/JSON容错）
-│   ├── models.py        # Pydantic v2 数据契约
-│   ├── orchestrator.py  # 五阶段状态机、分片、合并与引用重排
-│   ├── prompts.py       # 五阶段纯函数 Prompt 构建器
-│   ├── runner.py        # Mode A 内置异步多智能体运行器
-│   ├── scholar.py       # 异步文献检索、知网/GB/T 7714 解析与格式化
-│   ├── storage.py       # SQLite WAL 持久层
-│   └── templates.py     # 可插拔排版模板管理
-├── web/                 # 零构建原生 HTML/CSS/JS 工作台
-├── data/templates/      # 自定义排版模板 JSON 目录
-├── tests/               # pytest 自动化测试套件
-├── start.bat / stop.bat # Windows 一键启停
-└── LICENSE              # MIT 协议
+│   ├── api.py             # FastAPI 主入口、健康探活与中间件
+│   ├── auth.py            # JWT(token_version)/Cookie/PAT 鉴权与租户隔离
+│   ├── billing.py         # 积分预估、BYOK 路由与原子扣费
+│   ├── blob.py            # 统一文件存储与 safe_child_path 防穿越
+│   ├── cli.py             # paperforge serve 命令行入口
+│   ├── config.py          # 配置优先级与启动校验
+│   ├── consistency.py     # 全学科动态术语、重复、引用与文风检测
+│   ├── crypto.py          # 密码哈希、Fernet 加密与 DNS Pinning SSRF 防护
+│   ├── db_schema.py       # SQLAlchemy 2.0 统一表结构
+│   ├── docprofiles.py     # 7 种中文学术文种档案
+│   ├── docs_io.py         # .docx/.pdf/.txt/.md 解析与行内 PII 脱敏
+│   ├── event_bus.py       # 任务事件总线与 SSE 断线续看
+│   ├── exporter.py        # 规范 Word (.docx)、MD 与图文 ZIP 导出
+│   ├── llm.py             # 异步 OpenAI 兼容客户端（重试/限流/JSON容错）
+│   ├── mailer.py          # SMTP 邮箱验证码发信
+│   ├── models.py          # Pydantic v2 数据契约
+│   ├── omml.py            # LaTeX → Word 原生 OMML 公式转换器
+│   ├── orchestrator.py    # 五阶段状态机、分片、合并与引用重排
+│   ├── prompts.py         # 五阶段纯函数 Prompt 构建器
+│   ├── ratelimit.py       # Redis Lua / 本地滑动窗口限流
+│   ├── runner.py          # Mode A 内置异步多智能体运行器与租约心跳
+│   ├── scholar.py         # 异步文献检索与 GB/T 7714 格式化
+│   ├── scholar_import.py  # 知网/万方/维普/BibTeX/RIS 粘贴与文件解析
+│   ├── storage.py         # SQLite WAL / PostgreSQL 核心持久层
+│   ├── storage_users.py   # 用户、令牌、兑换码与原子账本持久层
+│   ├── templates.py       # 可插拔排版模板管理
+│   ├── worker.py          # ARQ 分布式 Worker 与心跳健康检查
+│   └── routes/            # 按领域拆分的 APIRouter（auth/admin/projects/pipeline）
+├── migrations/            # Alembic 数据库版本迁移（0001~0004）
+├── web/                   # 零构建原生 HTML/CSS/ES Module 工作台
+├── deploy/                # Nginx 反代、备份脚本与部署指南
+├── tests/                 # pytest 自动化测试套件
+├── start.bat / stop.bat   # Windows 一键启停
+└── LICENSE                # MIT 协议
 ```
 
 ## 许可

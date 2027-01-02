@@ -80,10 +80,26 @@
     return 'wenshu_sec_draft_' + String(sectionId || '');
   }
 
-  function saveDraft(sectionId, text, baseContent) {
+  function saveDraft(sectionId, textOrFields, baseOrFields) {
     if (!sectionId) return;
-    const payload = { content: String(text || ''), savedAt: Date.now() };
-    if (typeof baseContent === 'string') payload.baseContent = baseContent;
+    const isObj = textOrFields && typeof textOrFields === 'object';
+    const content = isObj ? String(textOrFields.content ?? '') : String(textOrFields ?? '');
+    const payload = { content, savedAt: Date.now() };
+    if (isObj) {
+      if (typeof textOrFields.heading === 'string') payload.heading = textOrFields.heading;
+      if (textOrFields.target_words !== undefined && textOrFields.target_words !== null) {
+        payload.target_words = Number(textOrFields.target_words) || 600;
+      }
+      if (typeof textOrFields.intent === 'string') payload.intent = textOrFields.intent;
+    }
+    if (baseOrFields && typeof baseOrFields === 'object') {
+      payload.baseContent = String(baseOrFields.content ?? '');
+      payload.baseHeading = String(baseOrFields.heading ?? '');
+      payload.baseTargetWords = Number(baseOrFields.target_words) || 600;
+      payload.baseIntent = String(baseOrFields.intent ?? '');
+    } else if (typeof baseOrFields === 'string') {
+      payload.baseContent = baseOrFields;
+    }
     safeSetStorage(draftKey(sectionId), JSON.stringify(payload));
   }
 

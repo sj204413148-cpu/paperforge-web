@@ -1,10 +1,11 @@
-/* 文枢 v2.6.2 — 零构建原生 ES Module 主工作台入口 */
-import { createOnboardingModule } from './modules/onboarding.js?v=2.6.2';
-import { createLiteratureModule } from './modules/literature.js?v=2.6.2';
-import { createAccountAdminModule } from './modules/account_admin.js?v=2.6.2';
-import { createEditorToolsModule } from './modules/editor_tools.js?v=2.6.2';
-import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.2';
-import { createDialogModule } from './modules/dialog.js?v=2.6.2';
+/* 文枢 v2.6.3 — 零构建原生 ES Module 主工作台入口 */
+import { createOnboardingModule } from './modules/onboarding.js?v=2.6.3';
+import { createLiteratureModule } from './modules/literature.js?v=2.6.3';
+import { createAccountAdminModule } from './modules/account_admin.js?v=2.6.3';
+import { createEditorToolsModule } from './modules/editor_tools.js?v=2.6.3';
+import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.3';
+import { createDialogModule } from './modules/dialog.js?v=2.6.3';
+import { createLandingModule } from './modules/landing.js?v=2.6.3';
 
   'use strict';
 
@@ -66,6 +67,7 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
     demoCreating: false,
     editingRefId: null,
     secDirty: false,
+    secEditSeq: 0,
     outlineDirty: false,
   };
 
@@ -130,7 +132,7 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
   }
 
   const {
-    uiConfirm, uiPrompt, cancel: cancelDialog, bind: bindDialogEvents, focusFirstControl,
+    uiConfirm, uiPrompt, uiChoice, cancel: cancelDialog, bind: bindDialogEvents, focusFirstControl,
   } = createDialogModule({ $, $$, S, closeOnboarding: (v) => closeOnboarding(v) });
 
   function openModal(id) {
@@ -176,9 +178,55 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
   /* ================================================================ Boot & Auth */
   function isWeb() { return !!S.meta?.auth_required; }
 
+  function setMobileSidebar(open) {
+    const layout = $('#appLayout');
+    const btn = $('#btnMobileSidebar');
+    const backdrop = $('#sidebarBackdrop');
+    if (!layout) return;
+    layout.classList.toggle('sidebar-open', !!open);
+    if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (backdrop) backdrop.classList.toggle('hidden', !open);
+  }
+
+  function clearSensitiveInputs() {
+    ['#loginPassword', '#regPassword', '#regCode', '#resetPassword', '#resetCode',
+      '#chgOldPwd', '#chgNewPwd', '#cfgApiKey', '#cfgS2Key'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.value = '';
+    });
+  }
+
+  function collectEditorDraft() {
+    return {
+      content: $('#seContent')?.value ?? '',
+      heading: $('#seHeading')?.value ?? '',
+      target_words: Number($('#seTargetWords')?.value) || 600,
+      intent: $('#seIntent')?.value ?? '',
+    };
+  }
+
+  function flushCurrentSectionDraft() {
+    if (!S.selectedSecId) return;
+    const curSec = S.sections.find((s) => s.id === S.selectedSecId);
+    if (!curSec) return;
+    const base = {
+      content: curSec.content || '',
+      heading: curSec.heading || '',
+      target_words: Number(curSec.target_words) || 600,
+      intent: curSec.intent || '',
+    };
+    const cur = collectEditorDraft();
+    const changed = cur.content !== base.content || cur.heading !== base.heading
+      || cur.target_words !== base.target_words || cur.intent !== base.intent;
+    if (changed) U.saveDraft?.(S.selectedSecId, cur, base);
+  }
+
   function showAuthView(previewOnly = false) {
+    setMobileSidebar(false);
+    $('#btnMobileSidebar')?.classList.add('hidden');
     if (!previewOnly) {
       closeStream();
+      clearSensitiveInputs();
       S.user = null;
       S.project = null;
     }
@@ -200,6 +248,7 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
     }
     $('#authTabRegister').classList.toggle('hidden', isWeb() && S.meta?.allow_signup === false);
     $('#regCodeRow').classList.toggle('hidden', !isWeb() || S.meta?.require_email_verification === false);
+    syncLandingState(previewOnly);
     window.scrollTo({ top: 0 });
     window.dispatchEvent(new Event('pf:ui-updated'));
   }
@@ -207,6 +256,7 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
   function showAppShell() {
     $('#authView').classList.add('hidden');
     $('#appLayout').classList.remove('hidden');
+    $('#btnMobileSidebar')?.classList.remove('hidden');
     $('#btnOpenLanding')?.classList.remove('hidden');
     $('#btnOpenGuide')?.classList.remove('hidden');
     $('#btnOpenTemplates').classList.remove('hidden');
@@ -247,6 +297,10 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
     bindEvents();
     await loadMeta();
     if (isWeb()) {
+      if (S.meta?.authenticated === false) {
+        showAuthView();
+        return;
+      }
       try {
         await refreshMe();
       } catch {
@@ -331,7 +385,10 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
   }
 
   function showWelcome() {
+    closeStream();
     S.project = null;
+    $('#runReceiptBanner')?.classList.add('hidden');
+    $('#consoleWrap')?.classList.add('hidden');
     $('#welcomeView').classList.remove('hidden');
     $('#workspaceView').classList.add('hidden');
     $('#projectSummary').classList.add('hidden');
@@ -340,6 +397,11 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
 
   async function loadProject(pid) {
     try {
+      if (S.secDirty && S.selectedSecId) flushCurrentSectionDraft();
+      closeStream();
+      $('#runReceiptBanner')?.classList.add('hidden');
+      $('#consoleWrap')?.classList.add('hidden');
+      if ($('#consoleBody')) $('#consoleBody').innerHTML = '';
       S.quality = null;
       S.activities = [];
       S.searchSources = {};
@@ -368,6 +430,7 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
       }
       $('#welcomeView').classList.add('hidden');
       $('#workspaceView').classList.remove('hidden');
+      setMobileSidebar(false);
       renderAll();
 
       if (S.job && (S.job.status === 'running' || S.job.status === 'queued')) {
@@ -404,19 +467,17 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
     $('#btnLoadMoreProj')?.classList.toggle('hidden', S.projects.length >= S.projTotal);
     box.innerHTML = S.projects.map((p) => {
       const active = S.project && S.project.id === p.id ? ' active' : '';
+      const curAttr = active ? ' aria-current="true"' : '';
       return `<div class="proj-item${active}" data-pid="${esc(p.id)}">
-        <div style="min-width:0;flex:1">
-          <div class="proj-item-title">${esc(p.title)}</div>
-          <div class="proj-item-meta">${esc(p.doc_type)} · ${esc(p.degree)} · ${esc(p.words)} 字</div>
-        </div>
-        <button class="proj-del" data-del="${esc(p.id)}" title="删除项目">✕</button>
+        <button type="button" class="proj-open-btn" data-open-pid="${esc(p.id)}"${curAttr} aria-label="打开项目：${esc(p.title)}">
+          <span class="proj-item-title">${esc(p.title)}</span>
+          <span class="proj-item-meta">${esc(p.doc_type)} · ${esc(p.degree)} · ${esc(p.words)} 字</span>
+        </button>
+        <button type="button" class="proj-del" data-del="${esc(p.id)}" title="删除项目" aria-label="删除项目：${esc(p.title)}">✕</button>
       </div>`;
     }).join('');
-    $$('.proj-item', box).forEach((el) => {
-      el.addEventListener('click', (e) => {
-        if (e.target.closest('.proj-del')) return;
-        loadProject(el.dataset.pid);
-      });
+    $$('.proj-open-btn', box).forEach((btn) => {
+      btn.addEventListener('click', () => loadProject(btn.dataset.openPid));
     });
     $$('.proj-del', box).forEach((btn) => {
       btn.addEventListener('click', async (e) => {
@@ -471,6 +532,7 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
     });
     $('#btnRunAll').disabled = isRunning;
     $('#btnCancelJob').classList.toggle('hidden', !isRunning);
+    syncLandingState(true);
   }
 
   function closeStream() {
@@ -541,38 +603,46 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
     };
 
     es.addEventListener('quota_exceeded', (e) => {
+      if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
       appendConsole('QUOTA', 'error', d.message || '平台积分已耗尽');
       if (isWeb()) refreshMe().catch(() => {});
     });
 
     es.addEventListener('job_start', (e) => {
+      if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
       appendConsole('JOB', 'start', `启动阶段：${(d.stages || []).join(' → ')}`);
     });
     es.addEventListener('stage_start', (e) => {
+      if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
       appendConsole(d.stage || 'STAGE', 'start', `进入「${d.role || d.stage}」阶段`);
     });
     es.addEventListener('stage_skip', (e) => {
+      if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
       appendConsole(d.stage || 'SKIP', '', `跳过：${d.message || ''}`);
     });
     es.addEventListener('write_plan', (e) => {
+      if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
       appendConsole('WRITE', 'start', `并发拆分为 ${d.count || 0} 个独立上下文分片任务`);
     });
     es.addEventListener('agent', (e) => {
+      if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
       const cls = d.status === 'done' ? 'done' : (d.status === 'error' ? 'error' : 'start');
       appendConsole(d.agent || d.role || d.stage, cls, d.message || d.status, d.prompt || '');
     });
     es.addEventListener('stage_done', async (e) => {
+      if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
       appendConsole(d.stage || 'STAGE', 'done', `阶段完成（${d.seconds ?? 0}s）`);
       if (S.project && S.project.id === pid) await refreshSilent(pid);
     });
     es.addEventListener('job_done', async (e) => {
+      if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
       S.sseFinished = true;
       const isPartial = !!d.partial;
@@ -582,6 +652,7 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
       closeStream();
       if (S.project && S.project.id === pid) await loadProject(pid);
       if (isWeb()) await refreshMe().catch(() => {});
+      if (!S.project || S.project.id !== pid) return;
       const receipt = $('#runReceiptBanner');
       if (receipt) {
         const creditPart = (isWeb() && d.credits_used !== undefined && d.credits_used !== null && d.credits_used > 0)
@@ -597,6 +668,7 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
       }
     });
     es.addEventListener('job_cancelled', async () => {
+      if (!S.project || S.project.id !== pid) return;
       S.sseFinished = true;
       $('#consoleDot').className = 'dot';
       $('#consoleStatus').textContent = '任务已取消';
@@ -606,6 +678,7 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
       if (isWeb()) await refreshMe().catch(() => {});
     });
     es.addEventListener('job_error', async (e) => {
+      if (!S.project || S.project.id !== pid) return;
       S.sseFinished = true;
       const d = parse(e);
       $('#consoleDot').className = 'dot error';
@@ -644,7 +717,27 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
           const job = st.job;
           if (!job || !['queued', 'running'].includes(job.status)) {
             S.sseFinished = true;
-            await loadProject(pid);
+            if (!S.project || S.project.id !== pid) return;
+            const jStatus = job?.status || 'done';
+            const dot = $('#consoleDot');
+            const cStatus = $('#consoleStatus');
+            if (jStatus === 'done') {
+              if (dot) dot.className = 'dot done';
+              if (cStatus) cStatus.textContent = '任务全部完成';
+              appendConsole('DONE', 'done', '断线期间任务已完成');
+              $('#runReceiptText').textContent = '✅ 流水线执行完成';
+              $('#runReceiptBanner')?.classList.remove('hidden');
+            } else if (jStatus === 'cancelled') {
+              if (dot) dot.className = 'dot';
+              if (cStatus) cStatus.textContent = '任务已取消';
+              appendConsole('CANCEL', '', '断线期间任务已取消');
+            } else if (jStatus === 'error') {
+              if (dot) dot.className = 'dot error';
+              if (cStatus) cStatus.textContent = '任务异常结束';
+              appendConsole('ERROR', 'error', job?.error || '执行失败');
+            }
+            await refreshSilent(pid);
+            if (isWeb()) await refreshMe().catch(() => {});
             return;
           }
           attachJobStream(pid, job.job_id || job.id || jobId, S.lastSeq, true);
@@ -832,19 +925,21 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
       nav.innerHTML = S.sections.map((s) => {
         const chars = countChars(s.content);
         const active = s.id === S.selectedSecId ? ' active' : '';
+        const curAttr = active ? ' aria-current="true"' : '';
         const dotColor = chars >= 80 ? '#059669' : '#cbd5e1';
-        return `<div class="sec-nav-item lvl-${s.level}${active}" data-sid="${esc(s.id)}">
+        return `<button type="button" class="sec-nav-item lvl-${s.level}${active}" data-sid="${esc(s.id)}"${curAttr}>
           <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
             <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${dotColor};margin-right:5px"></span>
             ${esc(s.heading)}
           </span>
           <span class="muted" style="font-size:11px;white-space:nowrap">${chars}/${s.target_words}</span>
-        </div>`;
+        </button>`;
       }).join('');
       $$('.sec-nav-item', nav).forEach((el) => {
         el.addEventListener('click', async () => {
           const nextId = el.dataset.sid;
           if (nextId === S.selectedSecId) return;
+          if (S.secDirty) flushCurrentSectionDraft();
           if (S.secDirty && !(await uiConfirm('当前章节有未保存的本地修改（已暂存本地草稿），确定切换吗？', { title: '未保存修改提示', okText: '仍要切换' }))) {
             return;
           }
@@ -858,22 +953,36 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
       S.selectedSecId = cur.id;
       $('#sectionEditorEmpty').classList.add('hidden');
       $('#sectionEditorForm').classList.remove('hidden');
-      $('#seHeading').value = cur.heading || '';
-      $('#seTargetWords').value = cur.target_words || 600;
-      $('#seIntent').value = cur.intent || '';
       const serverContent = cur.content || '';
+      const serverHeading = cur.heading || '';
+      const serverWords = Number(cur.target_words) || 600;
+      const serverIntent = cur.intent || '';
       const draft = U.loadDraft ? U.loadDraft(cur.id) : null;
+      const draftChanged = !!(draft && (
+        draft.content !== serverContent
+        || (typeof draft.heading === 'string' && draft.heading !== serverHeading)
+        || (draft.target_words !== undefined && Number(draft.target_words) !== serverWords)
+        || (typeof draft.intent === 'string' && draft.intent !== serverIntent)
+      ));
       const hint = $('#seDraftHint');
-      if (draft && draft.content !== serverContent) {
+      const applyDraftFields = (d) => {
+        $('#seContent').value = d.content;
+        $('#seHeading').value = typeof d.heading === 'string' ? d.heading : serverHeading;
+        $('#seTargetWords').value = d.target_words !== undefined ? Number(d.target_words) || serverWords : serverWords;
+        $('#seIntent').value = typeof d.intent === 'string' ? d.intent : serverIntent;
+      };
+      if (draftChanged) {
         const hasBaseConflict = typeof draft.baseContent === 'string' && draft.baseContent !== serverContent;
         if (hasBaseConflict) {
-          // Do not let an older local draft silently overwrite a newer server version
+          $('#seHeading').value = serverHeading;
+          $('#seTargetWords').value = serverWords;
+          $('#seIntent').value = serverIntent;
           $('#seContent').value = serverContent;
           S.secDirty = false;
           if (hint) {
             hint.innerHTML = `检测到本地有与服务端版本冲突的旧草稿 · <button id="btnUseConflictDraft" type="button" class="link-btn">改用旧草稿</button> · <button id="btnDiscardDraft" type="button" class="link-btn">丢弃旧草稿</button>`;
             $('#btnUseConflictDraft')?.addEventListener('click', () => {
-              $('#seContent').value = draft.content;
+              applyDraftFields(draft);
               S.secDirty = true;
               $('#seCharCount').textContent = `${countChars(draft.content)} 字`;
               $('#seUnsavedBadge')?.classList.remove('hidden');
@@ -887,7 +996,7 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
             });
           }
         } else {
-          $('#seContent').value = draft.content;
+          applyDraftFields(draft);
           S.secDirty = true;
           if (hint) {
             hint.innerHTML = `已自动恢复本地未保存草稿 · <button id="btnDiscardDraft" type="button" class="link-btn">丢弃草稿</button>`;
@@ -899,6 +1008,9 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
           }
         }
       } else {
+        $('#seHeading').value = serverHeading;
+        $('#seTargetWords').value = serverWords;
+        $('#seIntent').value = serverIntent;
         $('#seContent').value = serverContent;
         S.secDirty = false;
         if (hint) hint.textContent = '';
@@ -1075,13 +1187,17 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
   } = createOnboardingModule(_ctx);
   const { renderLiteratureTab, renderReferences, renderSearchResults } = createLiteratureModule(_ctx);
   const {
-    openSettingsModal, saveSettings, openCreditsModal, openTokensModal, refreshTokensList,
+    openSettingsModal, saveSettings, testLlmConnection, openCreditsModal, openTokensModal, refreshTokensList,
     loadAdminOverview, loadAdminUsers, loadAdminRedeemCodes, openAdminModal,
     openTemplatesModal, refreshTemplatesList,
   } = createAccountAdminModule(_ctx);
   const {
     refreshEditorPreview, renderExportChecklistAndHistory, openModeB, submitModeB,
   } = createEditorToolsModule(_ctx);
+  const { syncLandingState, bindAuthForms } = createLandingModule({
+    S, $, $$, esc, api, toast, isWeb, showAppShell, bootWorkspace, switchTab,
+    loadProject, openSettingsModal,
+  });
   let doExport = async () => {};
 
   /* ================================================================ Event Binding */
@@ -1151,38 +1267,17 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
       openSettingsModal();
     });
     $('#btnOpenSettings').addEventListener('click', openSettingsModal);
+    $('#btnMobileSidebar')?.addEventListener('click', () => {
+      setMobileSidebar(!$('#appLayout')?.classList.contains('sidebar-open'));
+    });
+    $('#btnCloseMobileSidebar')?.addEventListener('click', () => setMobileSidebar(false));
+    $('#sidebarBackdrop')?.addEventListener('click', () => setMobileSidebar(false));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && $('#appLayout')?.classList.contains('sidebar-open')) setMobileSidebar(false);
+    });
     $('#btnWelcomeSettings').addEventListener('click', openSettingsModal);
     $('#btnSaveSettings').addEventListener('click', saveSettings);
-    $('#btnTestLlm')?.addEventListener('click', async (e) => {
-      const btn = e.currentTarget;
-      const out = $('#llmTestResult');
-      btn.disabled = true;
-      if (out) out.textContent = '正在探测连通性…';
-      try {
-        const res = await api('/api/v1/me/llm-test', {
-          method: 'POST',
-          body: {
-            use_byok: isWeb() ? $('#cfgUseByok').checked : true,
-            base_url: $('#cfgBaseUrl').value.trim(),
-            api_key: $('#cfgApiKey').value.trim(),
-            llm_model: $('#cfgModel').value.trim() || 'deepseek-chat',
-          },
-        });
-        if (out) out.textContent = `✅ 连通正常（${res.model} · ${res.latency_ms}ms）`;
-        const effMode = isWeb() ? ($('#cfgUseByok').checked ? 'byok' : 'platform') : (S.config?.effective_mode || 'local');
-        const hasKey = !!($('#cfgApiKey').value.trim() || S.config?.has_api_key);
-        S.llmVerifiedSig = `${effMode}|${$('#cfgBaseUrl').value.trim()}|${$('#cfgModel').value.trim() || 'deepseek-chat'}|${hasKey ? '1' : '0'}`;
-        loadConfig().catch(() => {});
-        toast('模型接口连通测试通过');
-      } catch (err) {
-        S.llmVerifiedSig = '';
-        if (out) out.textContent = `❌ ${err.message}`;
-        loadConfig().catch(() => {});
-        toast(err.message, true);
-      } finally {
-        btn.disabled = false;
-      }
-    });
+    $('#btnTestLlm')?.addEventListener('click', testLlmConnection);
     $('#btnChangePwd')?.addEventListener('click', async () => {
       const oldPwd = $('#chgOldPwd').value;
       const newPwd = $('#chgNewPwd').value;
@@ -1277,141 +1372,8 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
       toast('已退出登录');
     });
 
-    // Auth view tabs & actions
-    const setAuthErr = (msg) => {
-      const box = $('#authError');
-      box.textContent = msg || '';
-      box.classList.toggle('hidden', !msg);
-    };
-    $('#authTabLogin').addEventListener('click', () => {
-      setAuthErr('');
-      $('#authTabLogin').classList.add('active');
-      $('#authTabRegister').classList.remove('active');
-      $('#authLoginForm').classList.remove('hidden');
-      $('#authRegisterForm').classList.add('hidden');
-      $('#authResetForm')?.classList.add('hidden');
-    });
-    $('#authTabRegister').addEventListener('click', () => {
-      setAuthErr('');
-      $('#authTabRegister').classList.add('active');
-      $('#authTabLogin').classList.remove('active');
-      $('#authRegisterForm').classList.remove('hidden');
-      $('#authLoginForm').classList.add('hidden');
-      $('#authResetForm')?.classList.add('hidden');
-    });
-    $('#btnForgotPwd')?.addEventListener('click', () => {
-      setAuthErr('');
-      $('#authLoginForm').classList.add('hidden');
-      $('#authRegisterForm').classList.add('hidden');
-      $('#authResetForm')?.classList.remove('hidden');
-      if (!$('#rstEmail').value.trim()) $('#rstEmail').value = $('#loginEmail').value.trim();
-    });
-    $('#btnBackToLogin')?.addEventListener('click', () => {
-      setAuthErr('');
-      $('#authResetForm')?.classList.add('hidden');
-      $('#authTabLogin').classList.add('active');
-      $('#authTabRegister').classList.remove('active');
-      $('#authLoginForm').classList.remove('hidden');
-    });
-    $('#btnSendResetCode')?.addEventListener('click', async () => {
-      setAuthErr('');
-      const email = $('#rstEmail').value.trim();
-      if (!email) { setAuthErr('请先填写注册邮箱'); return; }
-      const btn = $('#btnSendResetCode');
-      btn.disabled = true;
-      try {
-        await api('/api/v1/auth/send-code', { method: 'POST', body: { email, purpose: 'reset_password' } });
-        toast('如果邮箱已注册，重置验证码已发送');
-        let sec = 60;
-        clearInterval(S.resetCodeTimer);
-        btn.textContent = `${sec}s 后重发`;
-        S.resetCodeTimer = setInterval(() => {
-          sec -= 1;
-          if (sec <= 0) {
-            clearInterval(S.resetCodeTimer);
-            btn.disabled = false;
-            btn.textContent = '发送验证码';
-          } else {
-            btn.textContent = `${sec}s 后重发`;
-          }
-        }, 1000);
-      } catch (e) {
-        btn.disabled = false;
-        setAuthErr(e.message);
-      }
-    });
-    $('#btnDoResetPwd')?.addEventListener('click', async () => {
-      setAuthErr('');
-      try {
-        await api('/api/v1/auth/reset-password', {
-          method: 'POST',
-          body: {
-            email: $('#rstEmail').value.trim(),
-            email_code: $('#rstCode').value.trim(),
-            new_password: $('#rstNewPassword').value,
-          },
-        });
-        toast('密码已重置，请使用新密码登录');
-        $('#loginEmail').value = $('#rstEmail').value.trim();
-        $('#loginPassword').value = '';
-        $('#authResetForm')?.classList.add('hidden');
-        $('#authLoginForm').classList.remove('hidden');
-      } catch (e) { setAuthErr(e.message); }
-    });
-    $('#btnDoLogin').addEventListener('click', async () => {
-      setAuthErr('');
-      try {
-        await api('/api/v1/auth/login', {
-          method: 'POST',
-          body: { email: $('#loginEmail').value.trim(), password: $('#loginPassword').value },
-        });
-        await bootWorkspace();
-        toast('登录成功');
-      } catch (e) { setAuthErr(e.message); }
-    });
-    $('#btnSendCode').addEventListener('click', async () => {
-      setAuthErr('');
-      const email = $('#regEmail').value.trim();
-      if (!email) { setAuthErr('请先填写邮箱地址'); return; }
-      const btn = $('#btnSendCode');
-      btn.disabled = true;
-      try {
-        await api('/api/v1/auth/send-code', { method: 'POST', body: { email, purpose: 'register' } });
-        toast('验证码已发送，请查收邮箱');
-        let sec = 60;
-        clearInterval(S.codeTimer);
-        btn.textContent = `${sec}s 后重发`;
-        S.codeTimer = setInterval(() => {
-          sec -= 1;
-          if (sec <= 0) {
-            clearInterval(S.codeTimer);
-            btn.disabled = false;
-            btn.textContent = '发送验证码';
-          } else {
-            btn.textContent = `${sec}s 后重发`;
-          }
-        }, 1000);
-      } catch (e) {
-        btn.disabled = false;
-        setAuthErr(e.message);
-      }
-    });
-    $('#btnDoRegister').addEventListener('click', async () => {
-      setAuthErr('');
-      try {
-        await api('/api/v1/auth/register', {
-          method: 'POST',
-          body: {
-            email: $('#regEmail').value.trim(),
-            username: $('#regUsername').value.trim(),
-            email_code: $('#regCode').value.trim(),
-            password: $('#regPassword').value,
-          },
-        });
-        await bootWorkspace();
-        toast('注册成功，已自动发放新用户额度');
-      } catch (e) { setAuthErr(e.message); }
-    });
+    // Auth view tabs, forms & landing scanner controls
+    bindAuthForms();
 
     // PAT creation
     $('#btnCreatePat').addEventListener('click', async () => {
@@ -1520,11 +1482,12 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
     $('#btnRunAll').addEventListener('click', async () => {
       const hasProse = S.sections.some((s) => (s.content || '').trim().length > 0);
       if (hasProse) {
-        const overwriteAll = await uiConfirm(
+        const pick = await uiChoice(
           '检测到项目已有写好的正文章节！\n\n• 点「重写全部」：覆盖全部章节（原稿自动留存历史快照）\n• 点「仅补空白」：保留已有手稿，只补写空白章节',
-          { title: '一键全流程确认', okText: '重写全部', cancelText: '仅补空白' },
+          { title: '一键全流程确认', primaryText: '重写全部', secondaryText: '仅补空白', cancelText: '取消' },
         );
-        startRun(['plan', 'literature', 'write', 'review', 'edit'], { only_empty: !overwriteAll });
+        if (pick === 'cancel') return;
+        startRun(['plan', 'literature', 'write', 'review', 'edit'], { only_empty: pick === 'secondary' });
         return;
       }
       startRun(['plan', 'literature', 'write', 'review', 'edit'], { only_empty: true });
@@ -1594,9 +1557,9 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
         e.target.value = '';
         await refreshSilent(S.project.id);
         if (res.warning || res.chars === 0) {
-          toast(res.warning || `未能从「${file.name}」提取到文字`, true);
+          toast(res.warning || `未能从「${file.name}」提取到文字`, !res.summarized);
         } else {
-          toast(`已解析并并入素材：${file.name}（${res.chars} 字）`);
+          toast(`已解析并并入素材：${file.name}（${res.merged_chars || res.chars} 字）`);
         }
       } catch (err) {
         e.target.value = '';
@@ -1677,8 +1640,9 @@ import { createDialogModule } from './modules/dialog.js?v=2.6.2';
 
     ({ doExport } = bindEditorAndExportEvents({
       S, $, $$, esc, U, api, toast, openModal, closeModal, isWeb,
+      uiConfirm, uiPrompt, uiChoice,
       countChars, recommendedWordsFor, loadProjects, loadProject, refreshSilent, refreshMe,
-      loadQuality, loadActivities, startRun,
+      loadQuality, loadActivities, startRun, collectEditorDraft,
       renderReferences, renderSearchResults, refreshEditorPreview, renderExportChecklistAndHistory,
       openModeB, submitModeB, openCreditsModal, loadAdminRedeemCodes, copyText,
     }));

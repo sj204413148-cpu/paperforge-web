@@ -69,10 +69,9 @@ jobs:
           --health-retries=5
     env:
       DEPLOY_MODE: web
-      PAPERFORGE_MODE: web
       DATABASE_URL: postgresql+psycopg://paperforge_ci:paperforge_ci_password@127.0.0.1:5432/paperforge_ci
-      JWT_SECRET: ci-test-jwt-secret-key-please-ignore-0123456789
-      ENCRYPTION_KEY: ci-test-encryption-key-please-ignore-0123456789
+      APP_SECRET_KEY: ci-test-app-secret-key-please-ignore-0123456789
+      KEY_ENCRYPTION_SECRET: ci-test-encryption-key-please-ignore-0123456789
     steps:
       - uses: actions/checkout@v4
 
@@ -87,11 +86,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Verify Alembic upgrade on PostgreSQL 16
-        run: alembic upgrade head
+      - name: Verify startup config and Alembic upgrade on PostgreSQL 16
+        run: |
+          python -c "from paperforge.config import validate_startup_config; validate_startup_config(); print('Startup config OK')"
+          alembic upgrade head
 
       - name: Run PostgreSQL atomic redemption & isolation checks
+        env:
+          PAPERFORGE_TEST_KEEP_DATABASE_URL: "1"
         run: |
+          python -c "from paperforge import storage; storage.reset_engine(); d = storage.get_engine().dialect.name; print('Active dialect:', d); assert d == 'postgresql', f'Expected postgresql, got {d}'"
           pytest -v tests/test_web_auth_isolation.py
           python - <<'PY'
           import threading

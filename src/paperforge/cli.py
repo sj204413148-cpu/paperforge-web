@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import sys
 import threading
@@ -53,8 +54,25 @@ def main() -> None:
     if args.cmd in (None, "serve"):
         import uvicorn
 
+        from .config import get_data_dir
+
         host = getattr(args, "host", "127.0.0.1")
         port = getattr(args, "port", 8848)
+        pid_file = get_data_dir() / ".server.pid"
+        try:
+            pid_file.parent.mkdir(parents=True, exist_ok=True)
+            pid_file.write_text(str(os.getpid()), encoding="utf-8")
+
+            def _clear_pid() -> None:
+                try:
+                    if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                        pid_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+            atexit.register(_clear_pid)
+        except OSError:
+            pass
         if getattr(args, "open", False):
             threading.Thread(target=_open_when_ready, args=(host, port), daemon=True).start()
 

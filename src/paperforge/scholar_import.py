@@ -711,13 +711,43 @@ def _is_cnki_table_header(parts: list[str]) -> bool:
     return bool(re.search(r"(?:题名|篇名)", joined) and "作者" in joined and re.search(r"(?:来源|刊名|日期|发表时间|数据库)", joined))
 
 
-def _parse_lines(text: str, origin: str = "paste") -> list[dict[str, Any]]:
-    """Parse GB/T 7714 entries, CNKI/Wanfang table rows, or plain title lines."""
+_GARBAGE_PREFIX_RE = re.compile(r"^(?:[#=*~>]{1,}|[-_]{2,}|[|\\/]{2,})\s*")
+
+
+def _is_garbage_ref_line(line: str) -> bool:
+    """Return True for obvious non-bibliographic junk/comment/divider lines (e.g. '### 无效垃圾行 12345')."""
+    s = (line or "").strip()
+    if len(s) < 5:
+        return True
+    if _GARBAGE_PREFIX_RE.match(s):
+        return True
+    # Strip punctuation/digits/whitespace and check for meaningful Chinese or Latin words
+    stripped = re.sub(r"[\d\s\W_]+", "", s)
+    if len(stripped) < 2:
+        return True
+    has_zh_word = bool(re.search(r"[\u4e00-\u9fa5]{2,}", s))
+    en_words = re.findall(r"[A-Za-z]{2,}", s)
+    has_en_phrase = len(en_words) >= 2 or (len(en_words) == 1 and len(en_words[0]) >= 6)
+    if not (has_zh_word or has_en_phrase):
+        return True
+    return False
+
+
+def _parse_lines_with_ignored(text: str, origin: str = "paste") -> tuple[list[dict[str, Any]], int]:
+    """Parse GB/T 7714 entries, CNKI/Wanfang table rows, or plain title lines; track ignored junk lines."""
     items: list[dict[str, Any]] = []
+    ignored = 0
     for raw in [ln.strip() for ln in (text or "").splitlines() if ln.strip()]:
+        if _GARBAGE_PREFIX_RE.match(raw):
+            ignored += 1
+            continue
         # Strip leading index like "[1] ", "1. ", "1\t", "1、"
         line = re.sub(r"^\s*(?:\[\d{1,3}\]|\d{1,3}(?:[\.、\)]|\s*\t))\s*", "", raw, count=1).strip()
         if len(line) < 5:
+            ignored += 1
+            continue
+        if _is_garbage_ref_line(line):
+            ignored += 1
             continue
 
         title = authors = source = year = volume = issue = pages = doi = url = ""
@@ -862,29 +892,41 @@ def _parse_lines(text: str, origin: str = "paste") -> list[dict[str, Any]]:
         )
         if item:
             items.append(item)
-    return items
+    return items, ignored
+
+
+def _parse_lines(text: str, origin: str = "paste") -> list[dict[str, Any]]:
+    """Parse GB/T 7714 entries, CNKI/Wanfang table rows, or plain title lines."""
+    return _parse_lines_with_ignored(text, origin=origin)[0]
+
+
+def parse_references_import_report(text: str, origin: str = "paste") -> tuple[str, list[dict[str, Any]], int]:
+    """Auto-detect format, parse normalized refs, and return count of ignored invalid lines."""
+    raw = (text or "").strip()
+    if not raw:
+        return ("空内容", [], 0)
+
+    if re.search(r"(?m)^RT\s+\S", raw) and re.search(r"(?m)^T1\s+", raw):
+        return ("CNKI RefWorks", dedup_references(_parse_refworks(raw, origin)), 0)
+    if re.search(r"(?m)^\{Reference Type\}\s*[:：]", raw) and re.search(r"(?m)^\{Title\}\s*[:：]", raw):
+        return ("NoteExpress", dedup_references(_parse_noteexpress(raw, origin)), 0)
+    if re.search(r"(?m)^%0\s+\S", raw) and re.search(r"(?m)^%T\s+", raw):
+        return ("EndNote", dedup_references(_parse_endnote(raw, origin)), 0)
+    if re.search(r"(?m)^TY\s*-\s*\S", raw) and re.search(r"(?m)^(?:TI|T1)\s*-\s*", raw):
+        return ("RIS", dedup_references(_parse_ris(raw, origin)), 0)
+    if re.search(r"(?m)^@[a-zA-Z]+\s*\{", raw):
+        return ("BibTeX", dedup_references(_parse_bibtex(raw, origin)), 0)
+    if re.search(r"(?m)^(?:SrcDatabase-来源库|Title-题名)\s*[:：]", raw):
+        return ("CNKI 自定义导出", dedup_references(_parse_cnki_custom(raw, origin)), 0)
+
+    parsed_lines, ignored = _parse_lines_with_ignored(raw, origin)
+    return ("GB/T 7714 / 列表", dedup_references(parsed_lines), ignored)
 
 
 def parse_references_import(text: str, origin: str = "paste") -> tuple[str, list[dict[str, Any]]]:
     """Auto-detect CNKI/Wanfang/VIP export format or GB/T 7714 list and parse into normalized refs."""
-    raw = (text or "").strip()
-    if not raw:
-        return ("空内容", [])
-
-    if re.search(r"(?m)^RT\s+\S", raw) and re.search(r"(?m)^T1\s+", raw):
-        return ("CNKI RefWorks", dedup_references(_parse_refworks(raw, origin)))
-    if re.search(r"(?m)^\{Reference Type\}\s*[:：]", raw) and re.search(r"(?m)^\{Title\}\s*[:：]", raw):
-        return ("NoteExpress", dedup_references(_parse_noteexpress(raw, origin)))
-    if re.search(r"(?m)^%0\s+\S", raw) and re.search(r"(?m)^%T\s+", raw):
-        return ("EndNote", dedup_references(_parse_endnote(raw, origin)))
-    if re.search(r"(?m)^TY\s*-\s*\S", raw) and re.search(r"(?m)^(?:TI|T1)\s*-\s*", raw):
-        return ("RIS", dedup_references(_parse_ris(raw, origin)))
-    if re.search(r"(?m)^@[a-zA-Z]+\s*\{", raw):
-        return ("BibTeX", dedup_references(_parse_bibtex(raw, origin)))
-    if re.search(r"(?m)^(?:SrcDatabase-来源库|Title-题名)\s*[:：]", raw):
-        return ("CNKI 自定义导出", dedup_references(_parse_cnki_custom(raw, origin)))
-
-    return ("GB/T 7714 / 列表", dedup_references(_parse_lines(raw, origin)))
+    fmt, items, _ignored = parse_references_import_report(text, origin=origin)
+    return (fmt, items)
 
 
 def parse_pasted_references(text: str, origin: str = "paste") -> list[dict[str, Any]]:

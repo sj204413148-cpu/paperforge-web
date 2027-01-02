@@ -39,7 +39,7 @@ from .config import DOC_TYPES, is_web_mode
 from .scholar import format_gbt7714
 from .templates import get_template
 
-CITE_RE = re.compile(r"(\[[1-9]\d*(?:\s*[,，\-–]\s*[1-9]\d*)*\])")
+CITE_RE = re.compile(r"\[(\d+(?:\s*[,，\-–]\s*\d+)*)\]")
 IMG_RE = re.compile(r"^!\[(.*?)\]\((.+?)\)\s*$")
 EQ_RE = re.compile(r"^\$\$\s*(.+?)\s*\$\$\s*(?:\(([^)]+)\))?\s*$", re.S)
 INLINE_MATH_RE = re.compile(r"(\$[^\$\n]{1,120}?\$)")
@@ -395,6 +395,33 @@ def _enable_update_fields(doc) -> None:
     el.set(qn("w:val"), "true")
 
 
+def _max_figure_width_cm(tpl: dict[str, Any], img_source: Any, *, in_table: bool = False) -> float:
+    """Compute safe image width strictly within printable text area (A4 minus margins) & height cap (SCH-10)."""
+    left = float(tpl.get("margin_left_cm") or 3.17)
+    right = float(tpl.get("margin_right_cm") or 3.17)
+    avail_w = max(6.0, 21.0 - left - right - (1.8 if in_table else 0.2))
+    target_w = min(avail_w, 14.5)
+    try:
+        from PIL import Image
+
+        if hasattr(img_source, "seek"):
+            pos = img_source.tell()
+            img_source.seek(0)
+            with Image.open(img_source) as im:
+                pw, ph = im.size
+            img_source.seek(pos)
+        else:
+            with Image.open(img_source) as im:
+                pw, ph = im.size
+        if pw > 0 and ph > 0:
+            max_h = 17.5
+            if target_w * (ph / pw) > max_h:
+                target_w = max(3.0, max_h * (pw / ph))
+    except Exception:
+        pass
+    return round(target_w, 2)
+
+
 def _add_text_with_citations(p, text: str, tpl: dict[str, Any],
                              cn_font: str | None = None, size: float | None = None) -> None:
     size = size or float(tpl["size"])
@@ -414,7 +441,7 @@ def _add_text_with_citations(p, text: str, tpl: dict[str, Any],
                 continue
             if m.start() > pos:
                 _append_inline_styled(p, part[pos : m.start()], tpl, cn_font, size)
-            run = p.add_run(m.group(1))
+            run = p.add_run(m.group(0))
             _set_run_font(run, cn_font, tpl["en_font"], min(size, 10.5))
             run.font.superscript = True
             pos = m.end()
@@ -1138,9 +1165,11 @@ def _build_gznu_proposal_docx(
     tpl: dict[str, Any],
     owner: str,
     out_path: Path | None = None,
+    missing_out: list[str] | None = None,
 ) -> Path:
     """Export official GZNU Annex 1 standard 4x8 merged-cell proposal report (.docx)."""
-    LAST_MISSING_FIGURES.clear()
+    global LAST_MISSING_FIGURES
+    missing_sink: list[str] = missing_out if missing_out is not None else []
     meta = project.get("meta") or {}
     fields = (meta.get("doc_fields") or {}) if isinstance(meta.get("doc_fields"), dict) else {}
     doc = Document()
@@ -1237,7 +1266,7 @@ def _build_gznu_proposal_docx(
                 cap, target = img_m.group(1).strip(), img_m.group(2).strip()
                 img_path = _resolve_figure_path(target, owner, str(project["id"]))
                 if img_path is None:
-                    LAST_MISSING_FIGURES.append(cap or target)
+                    missing_sink.append(cap or target)
                     _add_body_p(f"【插图缺失：{cap or target}】", indent=21, size=10.5)
                 else:
                     p = body_cell.paragraphs[0] if first_p else body_cell.add_paragraph()
@@ -1245,9 +1274,10 @@ def _build_gznu_proposal_docx(
                     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
                     try:
-                        p.add_run().add_picture(str(img_path), width=Cm(12.5))
+                        fig_w = _max_figure_width_cm(tpl, img_path, in_table=True)
+                        p.add_run().add_picture(str(img_path), width=Cm(fig_w))
                     except Exception:
-                        LAST_MISSING_FIGURES.append(cap or target)
+                        missing_sink.append(cap or target)
                         _set_run_font(p.add_run(f"【插图无法嵌入：{cap or target}】"), "宋体", tpl["en_font"], 10.5)
                     if cap:
                         _add_body_p(f"图：{cap}", size=9.5)
@@ -1289,17 +1319,22 @@ def _build_gznu_proposal_docx(
     out = out_path or blob_store.target_path("exports", owner, str(project["id"]), f"{project['id']}.docx")
     out.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out))
+    if missing_out is None:
+        LAST_MISSING_FIGURES = list(missing_sink)
     return out
 
 
 # ------------------------------------------------------------------ Word export
 def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                refs: list[dict[str, Any]], template_name: str | None = None,
-               out_path: Path | None = None, user_id: str | None = None) -> Path:
+               out_path: Path | None = None, user_id: str | None = None,
+               missing_out: list[str] | None = None) -> Path:
     owner = str(user_id or project.get("user_id") or "local")
     tpl = get_template(template_name or project.get("school_template"), user_id=owner)
     if tpl.get("export_mode") == "gznu_proposal_table":
-        return _build_gznu_proposal_docx(project, sections, refs, tpl, owner, out_path=out_path)
+        return _build_gznu_proposal_docx(
+            project, sections, refs, tpl, owner, out_path=out_path, missing_out=missing_out,
+        )
 
     meta = project.get("meta") or {}
     abstract = meta.get("abstract") or {}
@@ -1416,7 +1451,8 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
     chap_num = 0
     fig_idx = 0
     eq_idx = 0
-    LAST_MISSING_FIGURES.clear()
+    global LAST_MISSING_FIGURES
+    missing_sink: list[str] = missing_out if missing_out is not None else []
 
     for s, (level, disp_heading) in zip(sections, display_headings):
         content = (s.get("content") or "").strip()
@@ -1466,7 +1502,8 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                     try:
                         if img_path.suffix.lower() == ".webp":
                             raise UnrecognizedImageError("webp requires PNG transcode")
-                        ip.add_run().add_picture(str(img_path), width=Cm(14.8))
+                        fig_w = _max_figure_width_cm(tpl, img_path)
+                        ip.add_run().add_picture(str(img_path), width=Cm(fig_w))
                         embedded_ok = True
                     except (UnrecognizedImageError, OSError, ValueError):
                         try:
@@ -1478,12 +1515,13 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                                 buf = BytesIO()
                                 converted.save(buf, format="PNG")
                                 buf.seek(0)
-                            ip.add_run().add_picture(buf, width=Cm(14.8))
+                            fig_w = _max_figure_width_cm(tpl, buf)
+                            ip.add_run().add_picture(buf, width=Cm(fig_w))
                             embedded_ok = True
                         except Exception:
                             embedded_ok = False
                     if not embedded_ok:
-                        LAST_MISSING_FIGURES.append(img_caption or img_target)
+                        missing_sink.append(img_caption or img_target)
                         _set_run_font(
                             ip.add_run(f"【图片无法嵌入：{img_caption or img_target}】"),
                             cap_font,
@@ -1505,7 +1543,7 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                         _set_run_font(cp.add_run(img_caption), cap_font, tpl["en_font"], cap_size, False)
                     continue
                 else:
-                    LAST_MISSING_FIGURES.append(img_caption or img_target)
+                    missing_sink.append(img_caption or img_target)
                     mp = doc.add_paragraph()
                     mp.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     mp.paragraph_format.first_line_indent = Pt(0)
@@ -1596,6 +1634,8 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
     out = out_path or blob_store.target_path("exports", owner, str(project["id"]), f"{project['id']}.docx")
     out.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out))
+    if missing_out is None:
+        LAST_MISSING_FIGURES = list(missing_sink)
     return out
 
 
@@ -1611,10 +1651,13 @@ def _rewrite_md_figures(
     *,
     figure_mode: str = "base64",
     collected_files: dict[str, Path] | None = None,
+    missing_sink: list[str] | None = None,
 ) -> str:
     """Resolve figure://<stored> references for portable Markdown or Markdown+Zip exports."""
     if not text or "figure://" not in text:
         return text
+
+    target_missing = LAST_MISSING_FIGURES if missing_sink is None else missing_sink
 
     def _repl(m: re.Match[str]) -> str:
         cap = m.group(1)
@@ -1623,7 +1666,7 @@ def _rewrite_md_figures(
             return m.group(0)
         img_path = _resolve_figure_path(target, owner, pid)
         if img_path is None:
-            LAST_MISSING_FIGURES.append(cap or target)
+            target_missing.append(cap or target)
             return f"【图片缺失：{cap or target}】"
         if figure_mode == "zip":
             rel_name = img_path.name
@@ -1648,6 +1691,7 @@ def _render_markdown_text(
     *,
     figure_mode: str = "base64",
     collected_files: dict[str, Path] | None = None,
+    missing_sink: list[str] | None = None,
 ) -> str:
     meta = project.get("meta") or {}
     abstract = meta.get("abstract") or {}
@@ -1676,7 +1720,8 @@ def _render_markdown_text(
         content = (s.get("content") or "").strip()
         if content:
             content = _rewrite_md_figures(
-                content, owner, pid, figure_mode=figure_mode, collected_files=collected_files,
+                content, owner, pid, figure_mode=figure_mode,
+                collected_files=collected_files, missing_sink=missing_sink,
             )
             lines += [content, ""]
     if refs:
@@ -1697,25 +1742,34 @@ def _render_markdown_text(
 
 def build_markdown(project: dict[str, Any], sections: list[dict[str, Any]],
                    refs: list[dict[str, Any]], out_path: Path | None = None,
-                   user_id: str | None = None, figure_mode: str = "base64") -> Path:
+                   user_id: str | None = None, figure_mode: str = "base64",
+                   missing_out: list[str] | None = None) -> Path:
     owner = str(user_id or project.get("user_id") or "local")
-    LAST_MISSING_FIGURES.clear()
-    md_text = _render_markdown_text(project, sections, refs, owner, figure_mode=figure_mode)
+    global LAST_MISSING_FIGURES
+    missing_sink: list[str] = missing_out if missing_out is not None else []
+    md_text = _render_markdown_text(
+        project, sections, refs, owner, figure_mode=figure_mode, missing_sink=missing_sink,
+    )
     out = out_path or blob_store.target_path("exports", owner, str(project["id"]), f"{project['id']}.md")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(md_text, encoding="utf-8")
+    if missing_out is None:
+        LAST_MISSING_FIGURES = list(missing_sink)
     return out
 
 
 def build_markdown_zip(project: dict[str, Any], sections: list[dict[str, Any]],
                        refs: list[dict[str, Any]], out_path: Path | None = None,
-                       user_id: str | None = None) -> Path:
+                       user_id: str | None = None,
+                       missing_out: list[str] | None = None) -> Path:
     """Export a portable .zip containing the Markdown file (./figures/ links) and all referenced images."""
     owner = str(user_id or project.get("user_id") or "local")
-    LAST_MISSING_FIGURES.clear()
+    global LAST_MISSING_FIGURES
+    missing_sink: list[str] = missing_out if missing_out is not None else []
     collected: dict[str, Path] = {}
     md_text = _render_markdown_text(
-        project, sections, refs, owner, figure_mode="zip", collected_files=collected,
+        project, sections, refs, owner, figure_mode="zip",
+        collected_files=collected, missing_sink=missing_sink,
     )
     out = out_path or blob_store.target_path("exports", owner, str(project["id"]), f"{project['id']}.zip")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1724,4 +1778,6 @@ def build_markdown_zip(project: dict[str, Any], sections: list[dict[str, Any]],
         zf.writestr(f"{safe_stem}.md", md_text.encode("utf-8"))
         for name, img_path in collected.items():
             zf.write(img_path, arcname=f"figures/{name}")
+    if missing_out is None:
+        LAST_MISSING_FIGURES = list(missing_sink)
     return out

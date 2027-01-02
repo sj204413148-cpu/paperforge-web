@@ -70,7 +70,8 @@ def test_duplicate_paragraph_and_sentence_detection():
 
 def test_citations_strip_and_renumber():
     assert consistency.extract_citations("见 [1, 3-5] 与 [2] 以及 [1]。") == [1, 3, 4, 5, 2, 1]
-    assert consistency.strip_bad_citations("有效[1,99]，范围[2-5]，全越界[88]", 3) == "有效[1]，范围[2,3]，全越界"
+    assert consistency.strip_bad_citations("有效[1,99]，混合[2, 5-8]，越界范围[1-99]，全越界[88]", 3) == "有效[1]，混合[2]，越界范围，全越界"
+    assert consistency.strip_bad_citations("乱序[3, 1]与合法范围[1-3]", 3) == "乱序[3, 1]与合法范围[1-3]"
 
     proj = storage.create_project({"title": "引用重排测试", "words": 500})
     pid = proj["id"]

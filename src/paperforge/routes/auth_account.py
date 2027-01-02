@@ -218,7 +218,11 @@ def change_my_password(
     if not row or not crypto.verify_password(body.old_password, str(row.get("password_hash") or "")):
         raise HTTPException(400, "原密码不正确")
     storage.update_user_password(user.id, crypto.hash_password(body.new_password))
-    auth.issue_session(response, user)
+    fresh = storage.get_user_by_id(user.id)
+    if fresh:
+        auth.issue_session(response, auth._user_from_row(fresh))
+    else:
+        auth.clear_session_cookies(response)
     return ok({"changed": True})
 
 
@@ -278,11 +282,14 @@ async def test_my_llm(
     except llm.LLMError as exc:
         raise HTTPException(502, _sanitize_web_error(exc)) from exc
 
+    credits_charged = 0
+    balance_after = None
     if charge_platform:
         p_tok = max(int(result.get("prompt_tokens") or 0), 1)
         c_tok = int(result.get("completion_tokens") or 0)
         t_tok = max(int(result.get("total_tokens") or 0), p_tok + c_tok)
-        billing.charge_usage(
+        credits_charged = billing.calculate_credits(str(result.get("model") or cfg["llm_model"]), p_tok, c_tok)
+        balance_after = billing.charge_usage(
             user.id,
             "",
             "",
@@ -297,7 +304,14 @@ async def test_my_llm(
             ),
             "platform",
         )
-    return ok(result)
+    elif is_web_mode():
+        urow = storage.get_user_by_id(user.id)
+        balance_after = int(urow["credit_balance"]) if urow else None
+    return ok({
+        **result,
+        "credits_charged": credits_charged,
+        **({"credit_balance": balance_after} if balance_after is not None else {}),
+    })
 
 
 @router.put("/api/v1/me/llm-config")

@@ -72,25 +72,27 @@ def _merge_material_preserving_head(existing: str, addition: str, max_chars: int
 
 
 def _sanitize_web_error(exc: Exception) -> str:
+    safe_msg = llm.sanitize_error_message(str(exc or ""))
     if not is_web_mode():
-        return str(exc)
-    msg = str(exc or "").strip()
+        return safe_msg
     if isinstance(exc, llm.LLMError):
-        log.warning("Sanitized upstream LLMError for web client: %s", msg)
-        if "超时" in msg or "Timeout" in msg:
+        log.warning("Sanitized upstream LLMError for web client: %s", safe_msg)
+        if "超时" in safe_msg or "Timeout" in safe_msg:
             return "模型接口响应超时，请稍后重试"
-        m = re.search(r"HTTP\s*(\d{3})", msg)
+        m = re.search(r"HTTP\s*(\d{3})", safe_msg)
         if m:
-            return f"模型接口返回错误（HTTP {m.group(1)}），请检查模型配置或稍后重试"
-        if "未配置" in msg:
-            return msg
-        if "不允许" in msg or "受限内网" in msg:
+            tr = re.search(r"trace=([0-9a-f]+)", safe_msg)
+            tr_txt = f"，追踪码 {tr.group(1)}" if tr else ""
+            return f"模型接口返回错误（HTTP {m.group(1)}{tr_txt}），请检查模型配置或稍后重试"
+        if "未配置" in safe_msg:
+            return safe_msg
+        if "不允许" in safe_msg or "受限内网" in safe_msg:
             return "自定义模型地址未通过安全校验"
         return "模型接口调用失败，请检查配置或稍后重试"
-    if _SENSITIVE_ERR_RE.search(msg) or len(msg) > 180:
-        log.warning("Sanitized RuntimeError for web client: %s", msg)
+    if _SENSITIVE_ERR_RE.search(safe_msg) or len(safe_msg) > 180:
+        log.warning("Sanitized RuntimeError for web client: %s", safe_msg)
         return "操作暂时无法完成，请稍后重试"
-    return msg or "操作暂时无法完成，请稍后重试"
+    return safe_msg or "操作暂时无法完成，请稍后重试"
 
 
 def _insert_parsed_refs(pid: str, parsed: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int]:

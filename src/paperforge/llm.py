@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -52,6 +53,21 @@ class LLMError(RuntimeError):
     """Raised when an LLM request cannot be completed."""
 
 
+_SECRET_SCRUB_RE = re.compile(
+    r"(?:Bearer\s+[A-Za-z0-9._\-]{8,}|sk-[A-Za-z0-9_\-]{6,}|pf_(?:live|rt)_[A-Za-z0-9_\-]{6,}|"
+    r"(?:api[_-]?key|token|password|secret)\s*[:=]\s*[^\s,;\"'&]+)",
+    re.I,
+)
+
+
+def sanitize_error_message(msg: str, max_len: int = 240) -> str:
+    """Redact potential credentials, bearer tokens, and control chars from error messages."""
+    clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]+", " ", str(msg or "")).strip()
+    clean = _SECRET_SCRUB_RE.sub("[已脱敏凭据]", clean)
+    clean = re.sub(r"([?&](?:key|api_key|token|access_token)=)[^&\s]+", r"\1[已脱敏]", clean, flags=re.I)
+    return clean[:max_len]
+
+
 @dataclass
 class LLMResult:
     content: str
@@ -61,6 +77,7 @@ class LLMResult:
     total_tokens: int = 0
     latency_ms: int = 0
     finish_reason: str = ""
+    usage_missing: bool = False
 
 
 def extract_json(raw: str) -> dict[str, Any]:
@@ -166,13 +183,26 @@ class AsyncLLMClient:
                         continue
 
                     if resp.status_code >= 400:
-                        raise LLMError(f"LLM 接口错误 HTTP {resp.status_code}: {resp.text[:300]}")
+                        trace_id = secrets.token_hex(4)
+                        code = resp.status_code
+                        if code in (401, 403):
+                            raise LLMError(f"上游模型鉴权失败 (HTTP {code}, trace={trace_id})，请检查 API Key 是否有效")
+                        if code == 429:
+                            raise LLMError(f"上游模型触发速率或额度限制 (HTTP 429, trace={trace_id})，请稍后重试")
+                        if code in (400, 404, 422):
+                            raise LLMError(f"上游模型请求参数或模型名不受支持 (HTTP {code}, trace={trace_id})")
+                        raise LLMError(f"上游模型服务异常 (HTTP {code}, trace={trace_id})，请稍后重试")
 
                     data = resp.json()
                     choice0 = (data.get("choices") or [{}])[0]
                     content = (choice0.get("message") or {}).get("content") or ""
                     finish_reason = str(choice0.get("finish_reason") or "")
-                    usage = data.get("usage") or {}
+                    raw_usage = data.get("usage")
+                    usage_missing = (
+                        not isinstance(raw_usage, dict)
+                        or all(raw_usage.get(k) is None for k in ("prompt_tokens", "completion_tokens", "total_tokens"))
+                    )
+                    usage = raw_usage if isinstance(raw_usage, dict) else {}
                     latency_ms = int((time.perf_counter() - t0) * 1000)
                     return LLMResult(
                         content=content.strip(),
@@ -182,6 +212,7 @@ class AsyncLLMClient:
                         total_tokens=int(usage.get("total_tokens") or 0),
                         latency_ms=latency_ms,
                         finish_reason=finish_reason,
+                        usage_missing=usage_missing,
                     )
                 except LLMError:
                     raise
@@ -190,9 +221,11 @@ class AsyncLLMClient:
                     if attempt < retries:
                         await asyncio.sleep(1.0 * (2**attempt))
                         continue
-                    raise LLMError(f"LLM 网络/超时异常：{exc}") from exc
+                    trace_id = secrets.token_hex(4)
+                    raise LLMError(f"LLM 网络/超时异常（{exc.__class__.__name__}，已重试 {retries} 次，trace={trace_id}）") from exc
                 except Exception as exc:
-                    raise LLMError(f"LLM 调用失败：{exc}") from exc
+                    trace_id = secrets.token_hex(4)
+                    raise LLMError(f"LLM 调用失败（{exc.__class__.__name__}，trace={trace_id}）") from exc
 
         raise LLMError(f"LLM 重试后仍失败：{last_err}")
 

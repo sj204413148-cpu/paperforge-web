@@ -154,12 +154,28 @@ def patch_project(
     patch = body.model_dump(exclude_none=True)
     doc_fields = patch.pop("doc_fields", None)
     abstract = patch.pop("abstract", None)
-    if doc_fields is not None or abstract is not None:
-        meta = dict(proj.get("meta") or {})
-        if doc_fields is not None:
-            meta["doc_fields"] = doc_fields
-        if abstract is not None:
-            meta["abstract"] = abstract
+    meta = dict(proj.get("meta") or {})
+    meta_dirty = False
+    if doc_fields is not None:
+        meta["doc_fields"] = doc_fields
+        meta_dirty = True
+    if abstract is not None:
+        meta["abstract"] = abstract
+        meta_dirty = True
+
+    substantive_changed = any(
+        k in patch and patch[k] != proj.get(k)
+        for k in ("title", "doc_type", "degree", "words", "material")
+    )
+    if substantive_changed:
+        meta["review_stale"] = True
+        meta["edit_stale"] = True
+        meta_dirty = True
+        if proj.get("status") == "ready":
+            secs = storage.list_sections(pid)
+            has_body = any((s.get("content") or "").strip() for s in secs)
+            patch["status"] = "written" if has_body else ("planned" if secs else "draft")
+    if meta_dirty:
         patch["meta"] = meta
     return ok(storage.update_project(pid, patch))
 
@@ -196,11 +212,18 @@ async def upload_material(
     path = blob_store.save_bytes("uploads", owner, pid, stored, data)
     try:
         text = read_document(path)
-    except Exception as exc:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         path.unlink(missing_ok=True)
-        raise HTTPException(400, f"文件解析失败：{exc}") from exc
-    rec = storage.add_upload(pid, name[:200], stored, len(data), len(text))
+        friendly = {
+            "docx": "无法解析该 Word 文档：文件可能已损坏、受密码保护或并非标准 .docx 格式（请用 Word/WPS 重新另存为 .docx 或 .txt 后重试）",
+            "pdf": "无法解析该 PDF 文件：文件可能已损坏或受密码保护（请导出为可复制文本的 PDF 后重试）",
+        }.get(ext, f"无法读取该 .{ext} 文件：请检查文件完整性与 UTF-8 / GBK 编码后重试")
+        raise HTTPException(400, friendly)
+    raw_chars = len(text)
+    rec = storage.add_upload(pid, name[:200], stored, len(data), raw_chars)
     block = summarize_material(text, 3000)
+    merged_chars = len(block)
+    summarized = raw_chars > merged_chars and merged_chars > 0
     merged_ok = False
     truncated = False
     warning = ""
@@ -213,10 +236,21 @@ async def upload_material(
         storage.update_project(pid, {"material": merged})
         merged_ok = True
         if truncated:
-            warning = "合并后超出摘要上限，已保留开头核心背景与最新内容，中间部分省略（原始上传文件仍完整保存）"
+            warning = f"原文件共 {raw_chars} 字（原件已保留），合并后超出素材框上限，已保留开头背景与最新内容，中间部分省略"
+        elif summarized:
+            warning = f"原文件解析共 {raw_chars} 字（原件已完整保留），已自动提炼首尾与结构要点 {merged_chars} 字并入研究素材"
     else:
         warning = "未提取到文字（可能是扫描件或纯图片 PDF），请改用可复制文本版或先做 OCR"
-    return ok({**rec, "excerpt": text[:300], "merged": merged_ok, "truncated": truncated, "warning": warning})
+    return ok({
+        **rec,
+        "excerpt": text[:300],
+        "raw_chars": raw_chars,
+        "merged_chars": merged_chars,
+        "summarized": summarized,
+        "merged": merged_ok,
+        "truncated": truncated,
+        "warning": warning,
+    })
 
 
 @router.get("/api/v1/projects/{pid}/activities")
@@ -317,14 +351,15 @@ def paste_refs(
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
     auth.require_project_access(pid, user)
-    fmt, parsed = scholar.parse_references_import(
+    fmt, parsed, ignored_lines = scholar.parse_references_import_report(
         str(payload.get("text") or ""),
         origin=str(payload.get("origin") or "paste"),
     )
     if not parsed:
+        hint = f"（已忽略 {ignored_lines} 条无效格式行）" if ignored_lines else ""
         raise HTTPException(
             400,
-            "未能解析出文献条目，请确认粘贴的是知网导出（RefWorks / NoteExpress / EndNote / RIS / BibTeX）或 GB/T 7714 规范题录",
+            f"未能解析出有效文献条目{hint}，请确认粘贴的是知网导出（RefWorks / NoteExpress / EndNote / RIS / BibTeX）或 GB/T 7714 规范题录",
         )
     added, with_abs, updated = _insert_parsed_refs(pid, parsed)
     storage.log_activity(pid, "literature", user.username, "paste_refs", f"{fmt} (+{len(added)}, 补全{updated})")
@@ -334,6 +369,7 @@ def paste_refs(
         "added": len(added),
         "updated": updated,
         "with_abstract": with_abs,
+        "ignored_lines": ignored_lines,
         "items": added,
     })
 
@@ -352,11 +388,12 @@ async def import_refs_file(
         raise HTTPException(400, "仅支持知网/文献管理器导出的 .txt / .ris / .enw / .bib / .net / .ciw 文件")
     data = await _read_upload_limited(file, MAX_REF_IMPORT_BYTES, "题录文件过大（上限 2MB）")
     text = scholar.decode_reference_bytes(data)
-    fmt, parsed = scholar.parse_references_import(text, origin="cnki")
+    fmt, parsed, ignored_lines = scholar.parse_references_import_report(text, origin="cnki")
     if not parsed:
+        hint = f"（已忽略 {ignored_lines} 条无效格式行）" if ignored_lines else ""
         raise HTTPException(
             400,
-            f"未能从「{name}」解析出有效文献条目，请确认是知网 RefWorks / NoteExpress / EndNote / RIS / BibTeX / GB/T 7714 导出文件",
+            f"未能从「{name}」解析出有效文献条目{hint}，请确认是知网 RefWorks / NoteExpress / EndNote / RIS / BibTeX / GB/T 7714 导出文件",
         )
     added, with_abs, updated = _insert_parsed_refs(pid, parsed)
     storage.log_activity(pid, "literature", user.username, "import_file", f"{name} ({fmt}, +{len(added)}, 补全{updated})")
@@ -367,6 +404,7 @@ async def import_refs_file(
         "added": len(added),
         "updated": updated,
         "with_abstract": with_abs,
+        "ignored_lines": ignored_lines,
         "items": added,
     })
 
@@ -546,9 +584,11 @@ def save_outline(
         for s in dropped_written:
             if s["id"] not in orphan_ids:
                 orphans.append(orchestrator._snapshot_sections_payload([s])[0])
-        storage.update_project_meta(pid, {"orphaned_sections": orphans[-30:], "review_stale": True})
+        storage.update_project_meta(pid, {"orphaned_sections": orphans[-30:], "review_stale": True, "edit_stale": True})
     else:
-        storage.update_project_meta(pid, {"review_stale": True})
+        storage.update_project_meta(pid, {"review_stale": True, "edit_stale": True})
+    if proj.get("status") == "ready":
+        storage.update_project(pid, {"status": "written"})
     return ok(storage.replace_sections(pid, clean))
 
 
@@ -558,15 +598,16 @@ def patch_section(
     body: SectionPatch,
     user: auth.AuthUser = Depends(auth.get_current_user),
 ):
-    auth.require_section_access(sid, user)
+    _sec, proj = auth.require_section_access(sid, user)
     patch = body.model_dump(exclude_none=True)
     if "content" in patch and "status" not in patch:
         patch["status"] = "done" if patch["content"].strip() else "pending"
     updated = storage.update_section(sid, patch, snapshot_reason="manual")
     if "content" in patch:
-        pid = storage.get_section_project_id(sid)
-        if pid:
-            storage.update_project_meta(pid, {"review_stale": True})
+        pid = str(proj["id"])
+        storage.update_project_meta(pid, {"review_stale": True, "edit_stale": True})
+        if proj.get("status") == "ready":
+            storage.update_project(pid, {"status": "written"})
     return ok(updated)
 
 
@@ -601,7 +642,9 @@ def restore_section_revision(
             c1 = orchestrator.remap_text_between_ref_lists(c0, snap_ref_ids, cur_ref_ids)
             if c1 != c0:
                 restored = storage.update_section(sid, {"content": c1}, snapshot_reason=None) or restored
-    storage.update_project_meta(pid, {"review_stale": True})
+    storage.update_project_meta(pid, {"review_stale": True, "edit_stale": True})
+    if proj.get("status") == "ready":
+        storage.update_project(pid, {"status": "written"})
     return ok(restored)
 
 

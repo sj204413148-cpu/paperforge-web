@@ -242,6 +242,21 @@ def charge_usage(
     )
     if billing_mode != "platform":
         return None
+    if getattr(res, "usage_missing", False):
+        user = storage.get_user_by_id(user_id)
+        bal = int(user["credit_balance"]) if user else 0
+        # Record an explicit pending-reconciliation zero-delta ledger entry instead of silently treating unknown as zero
+        storage.adjust_user_credits(
+            user_id,
+            0,
+            f"AI 调用未返回 usage 待核算 ({stage})",
+            project_id=project_id,
+            job_id=job_id,
+            model=res.model,
+            prompt_tokens=0,
+            completion_tokens=0,
+        )
+        return bal
     cost = calculate_credits(res.model, res.prompt_tokens, res.completion_tokens)
     if cost <= 0:
         user = storage.get_user_by_id(user_id)

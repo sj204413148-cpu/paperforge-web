@@ -2,9 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>文枢 · 多智能体协同科研写作工作台</title>
-  <link rel="stylesheet" href="/css/app.css?v=2.6.2" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23161c24' stroke='%2375d6bc' stroke-width='3'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' dominant-baseline='middle' fill='%2375d6bc' font-family='sans-serif' font-size='34' font-weight='700'%3E%E6%9E%A2%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/css/app.css?v=2.6.3" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -15,9 +16,10 @@
 
   <header class="topbar">
     <div class="brand">
+      <button id="btnMobileSidebar" class="btn btn-ghost btn-icon mobile-sidebar-toggle hidden" type="button" aria-label="打开或收起项目列表" aria-expanded="false" aria-controls="appSidebar">☰</button>
       <div class="logo">枢</div>
-      <div>
-        <div class="brand-title">文枢 <span class="ver">v2.6.2</span></div>
+      <div class="brand-copy">
+        <div class="brand-title">文枢 <span class="ver">v2.6.3</span></div>
         <div class="brand-sub">多智能体协同科研写作工作台</div>
       </div>
     </div>
@@ -37,141 +39,195 @@
 
   <!-- Web Auth & Product Showcase Landing View -->
   <section id="authView" class="landing-page hidden">
-    <!-- Section 1: 55/45 Split Hero + Embedded Auth Card -->
+    <!-- 顶部克制导览栏 -->
+    <div class="landing-topbar">
+      <nav class="landing-nav" aria-label="介绍页导航">
+        <a href="#sec-compare">实质质检</a>
+        <a href="#sec-pipeline">五阶段流程</a>
+        <a href="#sec-bento">核心能力</a>
+        <a href="#sec-modes">协作方式</a>
+      </nav>
+      <div class="landing-nav-actions">
+        <button id="btnLandingApiConfig" type="button" class="btn btn-ghost btn-sm">API Key 配置</button>
+        <button id="btnOpenAuthSheet" type="button" class="btn btn-secondary btn-sm">登录 / 注册</button>
+      </div>
+    </div>
+
+    <!-- Section 1: Split Hero (Left Copy + Right Interactive Editor Preview) -->
     <div class="landing-hero">
       <div class="hero-narrative">
-        <nav class="landing-nav" aria-label="介绍页导航">
-          <a href="#sec-compare">实时质检对比</a>
-          <a href="#sec-pipeline">五阶段流水线</a>
-          <a href="#sec-bento">核心能力</a>
-          <a href="#sec-modes">使用模式</a>
-        </nav>
-
-        <div class="hero-eyebrow"><span class="spark"></span>文枢 v2.4 · 多智能体学术写作中枢</div>
+        <div class="hero-eyebrow"><span class="spark" aria-hidden="true"></span>文枢 v2.6.3 · 学术写作与实质质检工作台</div>
 
         <h1 class="hero-title">
-          <span class="mask-line"><span class="mask-inner">让多智能体协同</span></span>
-          <span class="mask-line"><span class="mask-inner">写出一篇<em class="serif-italic">经得起核查</em>的论文</span></span>
+          <span class="mask-line"><span class="mask-inner">从选题到定稿，</span></span>
+          <span class="mask-line"><span class="mask-inner">让论文写作<em class="serif-italic">更有章法</em>。</span></span>
         </h1>
 
         <p class="hero-sub">
-          把「选题规划 → 真实文献 → 分片并发写作 → 一致性审稿 → 高校级 Word 排版」收束为一条可审计、可断点续传的开源科研流水线。告别编造文献、黑箱长文与反复调格式。
+          五阶段写作流程与实质质检，帮助你完善每一处论证。衔接真实文献 DOI 核验与高校级 Word 排版，让每一条引用都经得起核查。
         </p>
 
         <div class="hero-ctas">
-          <button type="button" class="btn btn-primary hero-cta-btn" data-focus-auth="1">立即开始写作 →</button>
-          <a href="#sec-compare" class="btn btn-ghost">查看实时质检对比 ↓</a>
+          <button id="btnHeroPrimary" type="button" class="btn btn-primary hero-cta-btn"><span id="heroPrimaryLabel">进入写作工作台</span><span class="cta-arrow" aria-hidden="true">→</span></button>
+          <a href="#sec-compare" class="btn btn-secondary hero-sec-btn">查看质检示例</a>
         </div>
 
-        <!-- 科研指令动态演示框 -->
-        <div class="prompt-stage beam-card" aria-label="科研指令示例">
-          <div class="prompt-stage-head">
-            <span class="pill">Mode A · 实时规划示例</span>
-            <span class="muted" style="font-family:var(--font-mono);font-size:11px">deepseek-reasoner → chat</span>
+        <div id="heroResumeCard" class="hero-resume-card hidden">
+          <div class="hero-resume-info">
+            <div class="hero-resume-label">继续上次写作</div>
+            <div id="heroResumeTitle" class="hero-resume-title">未命名论文项目</div>
+            <div id="heroResumeMeta" class="hero-resume-meta">毕业初稿 · 本科</div>
           </div>
-          <div class="prompt-stage-body">
-            <span class="prompt-caret-prefix">❯</span>
-            <span id="heroTypingText">大语言模型驱动的文献综述质量评估与引用忠实度研究</span><span class="typing-cursor" aria-hidden="true"></span>
-          </div>
-          <div class="prompt-stage-foot">
-            <span>✓ OpenAlex / Crossref 真实检索</span>
-            <span>✓ 动态术语表零硬编码</span>
-            <span>✓ GB/T 7714 自动重排</span>
-          </div>
+          <button id="btnHeroResume" type="button" class="btn btn-secondary btn-sm">继续写作 <span class="cta-arrow" aria-hidden="true">→</span></button>
+        </div>
+
+        <div id="heroEntryStatus" class="hero-entry-status" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="heroEntryStatusText">支持本地免登录直达工作台，也支持 Web 账号登录与自有 API Key (BYOK) 接入。</span>
         </div>
       </div>
 
-      <!-- 右栏：毛玻璃登录注册卡 -->
-      <div id="authCard" class="auth-card beam-card">
-        <div class="auth-brand">
-          <div class="logo">枢</div>
-          <div>
-            <div style="font-size:19px;font-weight:750;letter-spacing:-0.02em;line-height:1.15">文枢</div>
-            <div class="muted" style="font-size:12.5px">多智能体协同科研写作工作台</div>
+      <!-- 右栏：可交互论文编辑器预览（移动端自动精简为高可读示例段） -->
+      <div id="heroEditorPreview" class="hero-editor-preview beam-card" aria-label="论文编辑器与实质质检交互预览">
+        <div class="hep-topbar">
+          <span class="hep-doc-title">数字化教学反馈对本科生深度学习投入的影响研究</span>
+          <span class="hep-status-badge">实质质检已就绪 · 15 篇真实题录</span>
+        </div>
+        <div class="hep-workspace">
+          <div class="hep-outline" role="tablist" aria-label="示例论文大纲章节">
+            <div class="hep-outline-head">论文大纲预览</div>
+            <button type="button" class="hep-sec-btn is-active" role="tab" aria-selected="true" data-hero-sec="s1">1 问题提出与文献回顾</button>
+            <button type="button" class="hep-sec-btn" role="tab" aria-selected="false" data-hero-sec="s2">2 研究设计与样本边界</button>
+            <button type="button" class="hep-sec-btn" role="tab" aria-selected="false" data-hero-sec="s3">3 回归结果与稳健性检验</button>
+            <div class="hep-outline-meta">
+              <span>GB/T 7714-2015</span>
+              <span>已通过 DOI 交叉核验</span>
+            </div>
+          </div>
+          <div class="hep-editor">
+            <div id="heroPreviewBody" class="hep-body">
+              <h4>1.2 反馈机制与学习投入的既有研究</h4>
+              <p>既有研究普遍发现，结构化形成性反馈与本科生的深层学习策略呈正向相关<span class="hep-cite">[1]</span>。然而，多数学者将横截面问卷的<mark class="diff-del">直接提升了</mark><mark class="diff-add">正相关于</mark>表述混淆为因果结论<span class="hep-cite">[2]</span>。</p>
+            </div>
+            <div id="heroPreviewNote" class="hep-note">
+              <div class="hep-note-head">
+                <span class="hep-note-tag">因果推断过度</span>
+                <span class="hep-note-fix">→ 已建议修正表述并保留真实引文 [1][2]</span>
+              </div>
+              <div>检测到横截面设计下使用“直接提升”强因果动词；建议改用相关表述并交代未观测混杂因素。</div>
+            </div>
           </div>
         </div>
+      </div>
+    </div>
 
-        <div id="authLocalNotice" class="auth-local-notice hidden">
+    <!-- 响应式登录注册层：PC 居中弹窗 / 移动端底部抽屉 -->
+    <div id="authSheetModal" class="auth-sheet-modal hidden" role="dialog" aria-modal="true" aria-labelledby="authSheetTitle">
+      <div id="authCard" class="auth-card beam-card">
+        <div class="sheet-handle-bar" aria-hidden="true"></div>
+        <div class="auth-card-head">
+          <div class="auth-brand">
+            <div class="logo">枢</div>
+            <div>
+              <div id="authSheetTitle" style="font-size:18px;font-weight:750;letter-spacing:-0.02em;line-height:1.15">文枢账号</div>
+              <div class="muted" style="font-size:12.5px">登录以同步云端项目或配置个人密钥</div>
+            </div>
+          </div>
+          <button id="btnCloseAuthSheet" class="modal-close" type="button" aria-label="关闭登录窗口">✕</button>
+        </div>
+
+        <div id="authLocalNotice" class="auth-local-notice hidden" role="status">
           <div>
             <strong>当前已可直接使用工作台</strong>
-            <div class="muted" style="font-size:12px">您正在预览对外 Web 端登录介绍页</div>
+            <div class="muted">您正在预览 Web 登录窗口，无需再次登录</div>
           </div>
-          <button id="btnEnterWorkspace" class="btn btn-primary btn-sm" type="button">进入工作台 →</button>
+          <button id="btnEnterWorkspace" class="btn btn-secondary btn-sm" type="button">进入工作台 →</button>
         </div>
 
-        <div class="auth-tabs">
-          <button id="authTabLogin" class="auth-tab active" type="button">登录</button>
-          <button id="authTabRegister" class="auth-tab" type="button">注册新账号</button>
+        <div class="auth-tabs" role="tablist" aria-label="账号操作切换">
+          <button id="authTabLogin" class="auth-tab active" type="button" role="tab" aria-selected="true" aria-controls="authLoginForm">登录</button>
+          <button id="authTabRegister" class="auth-tab" type="button" role="tab" aria-selected="false" aria-controls="authRegisterForm">注册新账号</button>
         </div>
-        <div id="authError" class="auth-error hidden"></div>
+        <div id="authError" class="auth-error hidden" role="alert" aria-live="assertive"></div>
 
-        <div id="authLoginForm" class="auth-form">
-          <div class="field"><label>邮箱</label><input id="loginEmail" type="email" placeholder="you@example.com" autocomplete="email" /></div>
-          <div class="field"><label>密码</label><input id="loginPassword" type="password" placeholder="请输入密码" autocomplete="current-password" /></div>
-          <button id="btnDoLogin" class="btn btn-primary btn-block" type="button">登录工作台</button>
-          <div style="text-align:right">
+        <form id="authLoginForm" class="auth-form" novalidate aria-label="登录表单">
+          <div class="field">
+            <label for="loginEmail">邮箱 <span class="req-mark" aria-hidden="true">*</span></label>
+            <input id="loginEmail" type="email" placeholder="you@example.com" autocomplete="email" aria-required="true" aria-describedby="authError" />
+          </div>
+          <div class="field">
+            <label for="loginPassword">密码 <span class="req-mark" aria-hidden="true">*</span></label>
+            <input id="loginPassword" type="password" placeholder="请输入登录密码" autocomplete="current-password" aria-required="true" aria-describedby="authError" />
+          </div>
+          <button id="btnDoLogin" class="btn btn-secondary btn-block" type="submit">登录工作台</button>
+          <div class="auth-form-meta">
             <button id="btnForgotPwd" type="button" class="link-btn">忘记密码？通过邮箱重置</button>
           </div>
-        </div>
+        </form>
 
-        <div id="authRegisterForm" class="auth-form hidden">
-          <div class="field"><label>昵称（可选）</label><input id="regUsername" type="text" placeholder="如：张同学" /></div>
-          <div class="field"><label>邮箱 *</label><input id="regEmail" type="email" placeholder="you@example.com" autocomplete="email" /></div>
-          <div id="regCodeRow" class="field">
-            <label>邮箱验证码 *</label>
-            <div style="display:flex;gap:8px">
-              <input id="regCode" type="text" maxlength="6" placeholder="6 位数字验证码" style="flex:1" />
-              <button id="btnSendCode" class="btn btn-ghost" type="button" style="white-space:nowrap">发送验证码</button>
-            </div>
-          </div>
-          <div class="field"><label>密码（至少 8 位）*</label><input id="regPassword" type="password" placeholder="请设置 8 位以上密码" autocomplete="new-password" /></div>
-          <button id="btnDoRegister" class="btn btn-primary btn-block" type="button">注册并进入工作台</button>
-        </div>
-
-        <div id="authResetForm" class="auth-form hidden">
-          <div class="field"><label>注册邮箱 *</label><input id="rstEmail" type="email" placeholder="you@example.com" autocomplete="email" /></div>
+        <form id="authRegisterForm" class="auth-form hidden" novalidate aria-label="注册表单">
           <div class="field">
-            <label>重置验证码 *</label>
-            <div style="display:flex;gap:8px">
-              <input id="rstCode" type="text" maxlength="6" placeholder="6 位数字验证码" style="flex:1" />
-              <button id="btnSendResetCode" class="btn btn-ghost" type="button" style="white-space:nowrap">发送验证码</button>
+            <label for="regUsername">昵称（可选）</label>
+            <input id="regUsername" type="text" placeholder="如：张同学" autocomplete="nickname" />
+          </div>
+          <div class="field">
+            <label for="regEmail">邮箱 <span class="req-mark" aria-hidden="true">*</span></label>
+            <input id="regEmail" type="email" placeholder="you@example.com" autocomplete="email" aria-required="true" aria-describedby="authError" />
+          </div>
+          <div id="regCodeRow" class="field">
+            <label for="regCode">邮箱验证码 <span class="req-mark" aria-hidden="true">*</span></label>
+            <div class="input-with-action">
+              <input id="regCode" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字验证码" aria-required="true" aria-describedby="authError" />
+              <button id="btnSendCode" class="btn btn-ghost" type="button">发送验证码</button>
             </div>
           </div>
-          <div class="field"><label>新密码（至少 8 位）*</label><input id="rstNewPassword" type="password" placeholder="请设置 8 位以上新密码" autocomplete="new-password" /></div>
-          <button id="btnDoResetPwd" class="btn btn-primary btn-block" type="button">重置密码并返回登录</button>
-          <div style="text-align:center">
+          <div class="field">
+            <label for="regPassword">密码（至少 8 位） <span class="req-mark" aria-hidden="true">*</span></label>
+            <input id="regPassword" type="password" placeholder="请设置 8 位以上密码" autocomplete="new-password" aria-required="true" aria-describedby="authError" />
+          </div>
+          <button id="btnDoRegister" class="btn btn-secondary btn-block" type="submit">注册并进入工作台</button>
+        </form>
+
+        <form id="authResetForm" class="auth-form hidden" novalidate aria-label="重置密码表单">
+          <div class="field">
+            <label for="rstEmail">注册邮箱 <span class="req-mark" aria-hidden="true">*</span></label>
+            <input id="rstEmail" type="email" placeholder="you@example.com" autocomplete="email" aria-required="true" aria-describedby="authError" />
+          </div>
+          <div class="field">
+            <label for="rstCode">重置验证码 <span class="req-mark" aria-hidden="true">*</span></label>
+            <div class="input-with-action">
+              <input id="rstCode" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字验证码" aria-required="true" aria-describedby="authError" />
+              <button id="btnSendResetCode" class="btn btn-ghost" type="button">发送验证码</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="rstNewPassword">新密码（至少 8 位） <span class="req-mark" aria-hidden="true">*</span></label>
+            <input id="rstNewPassword" type="password" placeholder="请设置 8 位以上新密码" autocomplete="new-password" aria-required="true" aria-describedby="authError" />
+          </div>
+          <button id="btnDoResetPwd" class="btn btn-secondary btn-block" type="submit">重置密码并返回登录</button>
+          <div class="auth-form-meta center">
             <button id="btnBackToLogin" type="button" class="link-btn">← 返回登录</button>
           </div>
-        </div>
-        <p class="muted" style="font-size:12px;text-align:center;margin:14px 0 0">支持使用平台体验额度，也支持随时加密接入自有 API Key (BYOK)。</p>
-        <p class="muted" style="font-size:11.5px;text-align:center;margin:8px 0 0">
+        </form>
+        <p class="auth-footnote">支持使用平台体验额度，也可随时在设置中加密接入自有 API Key (BYOK)。</p>
+        <p class="auth-footnote sub">
           使用即表示同意
           <button id="btnOpenLegalAuth" type="button" class="link-btn">《使用条款、隐私说明与学术诚信声明》</button>
         </p>
       </div>
     </div>
 
-    <!-- Section 2: Infinite Ecosystem Marquee & Animated Stats -->
+    <!-- Section 2: 静态生态规范标签与核心指标 -->
     <div class="landing-trust" data-reveal>
-      <div class="marquee-wrap" aria-label="生态与规范支持">
-        <div class="marquee-track">
-          <span>OpenAlex</span>
-          <span>Crossref</span>
-          <span>Semantic Scholar</span>
-          <span>GB/T 7714-2015</span>
-          <span>DeepSeek</span>
-          <span>OpenAI Compatible</span>
-          <span>外部 Agent 协议 (Mode B)</span>
-          <span>高校三线表 &amp; 分节页码</span>
-          <span>OpenAlex</span>
-          <span>Crossref</span>
-          <span>Semantic Scholar</span>
-          <span>GB/T 7714-2015</span>
-          <span>DeepSeek</span>
-          <span>OpenAI Compatible</span>
-          <span>外部 Agent 协议 (Mode B)</span>
-          <span>高校三线表 &amp; 分节页码</span>
-        </div>
+      <div class="trust-badges" aria-label="生态与规范支持">
+        <span class="trust-badge-item">OpenAlex</span>
+        <span class="trust-badge-item">Crossref</span>
+        <span class="trust-badge-item">Semantic Scholar</span>
+        <span class="trust-badge-item">GB/T 7714-2015</span>
+        <span class="trust-badge-item">DeepSeek</span>
+        <span class="trust-badge-item">OpenAI 兼容接口</span>
+        <span class="trust-badge-item">外部 Agent 协议 (Mode B)</span>
+        <span class="trust-badge-item">高校三线表与原生公式</span>
       </div>
 
       <div class="trust-stats">
@@ -190,85 +246,180 @@
       </div>
     </div>
 
-    <!-- 第三节：实时质检对比交互舞台 -->
+    <!-- 第三节：实质质检优化前后对比（三案例 + 修订痕迹与滑块双视图） -->
     <section id="sec-compare" class="landing-section" data-reveal>
       <div class="section-head-split">
         <div>
-          <div class="sec-eyebrow">REALTIME QUALITY ENGINE</div>
-          <h2 class="sec-title">从「黑箱草稿」到<em class="serif-italic">可审计成稿</em></h2>
+          <div class="sec-eyebrow">SUBSTANTIVE REVIEW ENGINE</div>
+          <h2 class="sec-title">实质质检：不仅改字句，<br />更<em class="serif-italic">核查学术论证</em></h2>
+          <p class="muted" style="margin:0;line-height:1.68;max-width:560px">关联论文原文、问题定位与修改建议。可切换三种典型学术质检案例，通过「修订痕迹」阅读完整推理，或拖动滑块直观对比。</p>
         </div>
-        <div class="section-head-right">
-          <p class="muted">拖动下方发光扫描线，实时对比传统一次性 AI 写作与文枢五阶段质检返修后的差异。</p>
-          <span class="pill pill-ok">自动修复 3 项 · 术语统一 + 引用重排</span>
+        <div class="qc-case-switch-wrap">
+          <div id="qcCaseTabs" class="seg-tabs" role="tablist" aria-label="实质质检案例切换">
+            <button type="button" class="seg-tab active" role="tab" aria-selected="true" data-qc-case="causal">因果推断过度</button>
+            <button type="button" class="seg-tab" role="tab" aria-selected="false" data-qc-case="scope">结论超出样本范围</button>
+            <button type="button" class="seg-tab" role="tab" aria-selected="false" data-qc-case="stats">统计结果误读</button>
+          </div>
+          <span class="pill pill-ok">虚构演示片段 · 仅展示论证核查逻辑</span>
         </div>
       </div>
 
-      <div id="scannerStage" class="scanner-stage" style="--scan-pos:50%">
-        <!-- Base Layer (Right side revealed): Clean 文枢 Output -->
-        <div class="scanner-pane scanner-clean">
-          <div class="scanner-pane-tag ok">✓ 文枢 质检成稿</div>
-          <h4>2.1 生成式文献综述的质量瓶颈</h4>
-          <p>近年来，大语言模型驱动的学术综述自动化工具快速发展，但其<mark class="diff-add">引用忠实度</mark>问题日益突出<mark class="diff-add">[1]</mark>。研究表明，缺乏外部检索约束的生成式模型易产生虚构引文与跨章口径冲突<mark class="diff-add">[2]</mark>。</p>
-          <p>依托 OpenAlex 与 Crossref 真实题录并结合动态术语表检查，系统在分片写作完成后自动清理越界角标并按正文首次出现顺序重排文献表<mark class="diff-add">[1-2]</mark>。</p>
-          <div class="scanner-meta-row">
-            <span class="pill pill-ok">越界引用 0</span>
-            <span class="pill pill-ok">术语混写 0</span>
-            <span class="pill pill-ok">GB/T 7714 顺排</span>
-          </div>
+      <div class="scanner-toolbar">
+        <div id="qcViewTabs" class="seg-tabs" role="tablist" aria-label="对比视图模式切换">
+          <button type="button" class="seg-tab active" role="tab" aria-selected="true" data-qc-view="trace">修订痕迹与批注</button>
+          <button type="button" class="seg-tab" role="tab" aria-selected="false" data-qc-view="slider">拖动滑块对比</button>
         </div>
-
-        <!-- Overlay Layer (Left side clipped by --scan-pos): Raw Draft -->
-        <div class="scanner-pane scanner-raw">
-          <div class="scanner-pane-tag err">⚠ 传统一次性 AI 草稿</div>
-          <h4>2.1 生成式文献综述的质量瓶颈</h4>
-          <p>随着时代不断发展，大语言模型写作工具越来越普及，值得注意的是其<mark class="diff-del">引文忠实性</mark>问题非常严重<mark class="diff-del">[99]</mark>。综上所述，这具有十分重要的理论与现实意义<mark class="diff-del">[2]</mark>。</p>
-          <p>很多学者都指出了这个问题，但是目前还没有很好的解决方法<mark class="diff-del">[1]</mark>。因此我们需要不断加强研究，提升整体的论文质量和水平。</p>
-          <div class="scanner-meta-row">
-            <span class="pill pill-err">越界引用 [99]</span>
-            <span class="pill pill-warn">术语混写</span>
-            <span class="pill pill-warn">套话密集</span>
-          </div>
+        <div class="scanner-presets" role="group" aria-label="滑块快捷位置">
+          <span id="scannerReadout" class="scanner-readout" aria-live="polite">当前：优化前 50% / 优化后 50%</span>
+          <button type="button" class="btn btn-ghost btn-sm" data-scan-preset="90">看优化前</button>
+          <button type="button" class="btn btn-secondary btn-sm is-active" data-scan-preset="50">居中对照</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-scan-preset="10">看优化后</button>
         </div>
+      </div>
 
-        <div class="scanner-beam" aria-hidden="true"></div>
-        <input id="scannerRange" class="scanner-range" type="range" min="8" max="92" value="50" aria-label="拖动对比质检前后文本" />
+      <!-- 视图 A：修订痕迹 + 结构化审阅原因（默认推荐，长段无裁切） -->
+      <div id="qcTraceStage" class="qc-trace-stage" role="region" aria-label="修订痕迹与批注视图">
+        <div class="qc-trace-paper">
+          <div class="qc-trace-head">
+            <div class="scanner-legend">
+              <span class="scanner-legend-item err"><strong>删除线</strong> · 问题原文</span>
+              <span class="scanner-legend-sep" aria-hidden="true">→</span>
+              <span class="scanner-legend-item ok"><strong>青玉高亮</strong> · 修订表述</span>
+            </div>
+            <span id="qcTraceBadge" class="pill pill-warn">检出 2 处论证风险</span>
+          </div>
+          <div id="qcTraceBody" class="qc-trace-body"></div>
+        </div>
+        <aside class="qc-reasons-panel" aria-label="问题定位与修改原因">
+          <div class="qc-reasons-title">
+            <span>问题定位与修改建议</span>
+            <span id="qcCaseTag" class="pill pill-muted">因果推断过度</span>
+          </div>
+          <div id="qcReasonList" class="qc-reason-list"></div>
+        </aside>
+      </div>
+
+      <!-- 视图 B：拖动滑块对比（保留既有 ID 与键盘无障碍操作） -->
+      <div id="scannerStage" class="scanner-stage hidden" style="--scan-pos:50%" role="region" aria-label="滑块前后对比视图">
+        <div id="qcCleanPane" class="scanner-pane scanner-clean"></div>
+        <div id="qcRawPane" class="scanner-pane scanner-raw" aria-hidden="true"></div>
+        <div class="scanner-beam" aria-hidden="true">
+          <div class="scanner-handle" aria-hidden="true">⇄</div>
+        </div>
+        <input
+          id="scannerRange"
+          class="scanner-range"
+          type="range"
+          min="0"
+          max="100"
+          step="1"
+          value="50"
+          aria-label="拖动或使用左右方向键对比优化前与优化后文本"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="50"
+          aria-valuetext="优化前 50%，优化后 50%"
+        />
       </div>
     </section>
 
-    <!-- Section 4: 5-Stage Agent Relay Pipeline -->
+    <!-- Section 4: 五阶段连续流程（PC 左导航 + 右动态预览 / 移动端纵向折叠面板） -->
     <section id="sec-pipeline" class="landing-section" data-reveal>
       <div class="sec-center-head">
         <div class="sec-eyebrow">AGENT RELAY PIPELINE</div>
-        <h2 class="sec-title">五阶段分工，每片<em class="serif-italic">独立上下文</em></h2>
-        <p class="muted">告别单对话长上下文污染；规划与审稿可路由强推理模型，写作分片高并发执行。</p>
+        <h2 class="sec-title">五阶段连续流程，每片<em class="serif-italic">独立上下文</em></h2>
+        <p class="muted">点击任一阶段查看对应的实际工作台预览；若有进行中的项目，左侧将同步真实进度状态（不会自动轮播打断阅读）。</p>
       </div>
 
-      <div class="relay-grid">
-        <div class="relay-card card">
-          <div class="relay-idx">01</div>
-          <h3>选题与大纲规划</h3>
-          <p class="muted">提炼研究缺口、创新点、动态术语表 glossary 与全文约束 invariants。</p>
+      <div class="pipeline-showcase">
+        <ol id="landingPipelineList" class="relay-flow" aria-label="五阶段论文写作流程">
+          <li class="relay-step is-selected" data-stage="plan" tabindex="0" role="button" aria-expanded="true">
+            <div class="relay-step-head">
+              <div class="relay-step-title-wrap">
+                <span class="relay-idx">01</span>
+                <h3>选题与大纲规划</h3>
+              </div>
+              <span class="relay-status" data-role="status">步骤 1/5</span>
+            </div>
+            <div class="relay-accordion-body">
+              <p>提炼研究缺口、创新点、动态术语表与全文一致性约束。</p>
+              <div class="relay-output">产出：章节大纲与术语约束</div>
+              <div class="relay-mobile-preview">四级大纲与目标字数已自动拆解，保留旧章 ID 防止改标题丢稿。</div>
+            </div>
+          </li>
+          <li class="relay-step" data-stage="literature" tabindex="0" role="button" aria-expanded="false">
+            <div class="relay-step-head">
+              <div class="relay-step-title-wrap">
+                <span class="relay-idx">02</span>
+                <h3>真实文献检索</h3>
+              </div>
+              <span class="relay-status" data-role="status">步骤 2/5</span>
+            </div>
+            <div class="relay-accordion-body">
+              <p>并发检索 OpenAlex / Crossref / Semantic Scholar，支持知网与 GB/T 7714 导入。</p>
+              <div class="relay-output">产出：可核验题录库</div>
+              <div class="relay-mobile-preview">按 DOI 优先去重，标注各数据源状态，未核验条目显式提醒。</div>
+            </div>
+          </li>
+          <li class="relay-step" data-stage="write" tabindex="0" role="button" aria-expanded="false">
+            <div class="relay-step-head">
+              <div class="relay-step-title-wrap">
+                <span class="relay-idx">03</span>
+                <h3>并发分片写作</h3>
+              </div>
+              <span class="relay-status" data-role="status">步骤 3/5</span>
+            </div>
+            <div class="relay-accordion-body">
+              <p>每片独立提示词与推荐文献编号，支持截断留痕、断线续看与任务取消。</p>
+              <div class="relay-output">产出：分节初稿与版本快照</div>
+              <div class="relay-mobile-preview">写入前自动留存快照；模型返回截断或错章时仅保存候选稿，保护原稿。</div>
+            </div>
+          </li>
+          <li class="relay-step" data-stage="review" tabindex="0" role="button" aria-expanded="false">
+            <div class="relay-step-head">
+              <div class="relay-step-title-wrap">
+                <span class="relay-idx">04</span>
+                <h3>审稿与机器质检</h3>
+              </div>
+              <span class="relay-status" data-role="status">步骤 4/5</span>
+            </div>
+            <div class="relay-accordion-body">
+              <p>检测跨节重复、术语混写、越界角标、数学区间豁免与论证边界风险。</p>
+              <div class="relay-output">产出：分级体检问题单</div>
+              <div class="relay-mobile-preview">区分引用编号与数学区间 [0, 1] / 数组下标，定位问题并给出可复核理由。</div>
+            </div>
+          </li>
+          <li class="relay-step" data-stage="edit" tabindex="0" role="button" aria-expanded="false">
+            <div class="relay-step-head">
+              <div class="relay-step-title-wrap">
+                <span class="relay-idx">05</span>
+                <h3>统合返修与导出</h3>
+              </div>
+              <span class="relay-status" data-role="status">步骤 5/5</span>
+            </div>
+            <div class="relay-accordion-body">
+              <p>按意见定点返修，引用重排压缩，导出高校级 Word（含原生公式与三线表）与 MD。</p>
+              <div class="relay-output">产出：可交付成稿与归档</div>
+              <div class="relay-mobile-preview">支持自动目录域、原生 OMML 公式、标准三线表与图文 ZIP 归档。</div>
+            </div>
+          </li>
+        </ol>
+
+        <div id="pipelinePreviewPane" class="pipeline-preview-pane" aria-live="polite">
+          <div class="pp-head">
+            <span id="ppTitle" class="pp-title">01 · 选题与大纲规划预览</span>
+            <span id="ppBadge" class="pill pill-ok">动态约束</span>
+          </div>
+          <div id="ppContent" class="pp-content"></div>
         </div>
-        <div class="relay-card card">
-          <div class="relay-idx">02</div>
-          <h3>真实文献检索</h3>
-          <p class="muted">并发检索 OpenAlex / Crossref / Semantic Scholar，支持知网与 GB/T 7714 粘贴导入。</p>
+      </div>
+
+      <div id="landingNextStep" class="relay-next-bar">
+        <div class="relay-next-copy">
+          <strong id="landingNextTitle">起步提示：当前未载入项目进度</strong>
+          <span id="landingNextDesc" class="muted">进入工作台创建项目或一键载入零消耗示例后，可在此查看真实阶段状态。</span>
         </div>
-        <div class="relay-card card">
-          <div class="relay-idx">03</div>
-          <h3>并发分片写作</h3>
-          <p class="muted">每片独立提示词与推荐文献编号，支持 SSE 断点续看与任务取消。</p>
-        </div>
-        <div class="relay-card card">
-          <div class="relay-idx">04</div>
-          <h3>审稿与机器质检</h3>
-          <p class="muted">检测跨节重复、术语混写、越界角标、数学区间豁免与 AI 套话节奏。</p>
-        </div>
-        <div class="relay-card card">
-          <div class="relay-idx">05</div>
-          <h3>统合返修与导出</h3>
-          <p class="muted">按意见定点返修，引用重排压缩，导出高校级 Word（含三线表、分节页码）与 Markdown。</p>
-        </div>
+        <button id="btnLandingNext" type="button" class="btn btn-secondary btn-sm">前往开始 →</button>
       </div>
     </section>
 
@@ -385,14 +536,19 @@
         </div>
       </div>
       <footer class="landing-footer">
-        <span>文枢 v2.5 · MIT License</span>
+        <span>文枢 v2.6.3 · MIT License</span>
         <span class="muted">OpenAlex · Crossref · Semantic Scholar · GB/T 7714-2015 · <button id="btnOpenLegalFooter" type="button" class="link-btn">学术诚信与隐私声明</button></span>
       </footer>
     </section>
   </section>
 
   <div id="appLayout" class="layout">
-    <aside class="sidebar">
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+    <aside id="appSidebar" class="sidebar" aria-label="项目列表侧边栏">
+      <div class="sidebar-mobile-head">
+        <strong>论文项目</strong>
+        <button id="btnCloseMobileSidebar" class="modal-close" type="button" aria-label="收起项目列表">✕</button>
+      </div>
       <button id="btnNewProject" class="btn btn-primary btn-block">+ 新建论文项目</button>
       <div class="sidebar-search">
         <input id="projSearchInput" type="search" placeholder="搜索项目标题…" />
@@ -711,12 +867,12 @@
                 <div id="sectionEditorEmpty" class="empty-hint">请先在「1. 课题与规划」生成大纲，或在左侧选择章节</div>
                 <div id="sectionEditorForm" class="hidden">
                   <div class="form-grid">
-                    <div class="field span-2"><label>章节标题</label><input id="seHeading" type="text" /></div>
-                    <div class="field"><label>目标字数</label><input id="seTargetWords" type="number" min="100" max="10000" /></div>
+                    <div class="field span-2"><label for="seHeading">章节标题</label><input id="seHeading" type="text" /></div>
+                    <div class="field"><label for="seTargetWords">目标字数</label><input id="seTargetWords" type="number" min="100" max="10000" /></div>
                     <div class="field"><label>当前字数</label><div id="seCharCount" class="stat-pill">0 字</div></div>
                   </div>
                   <div class="field" style="margin-top:8px">
-                    <label>写作意图</label>
+                    <label for="seIntent">写作意图</label>
                     <input id="seIntent" type="text" placeholder="本节要论证或交代的核心内容" />
                   </div>
                   <div id="draftRecoveryBanner" class="warn-banner hidden">
@@ -730,7 +886,7 @@
                   <div class="field" style="margin-top:8px">
                     <div class="editor-toolbar">
                       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <label style="margin:0">正文内容</label>
+                        <label for="seContent" style="margin:0">正文内容</label>
                         <div class="editor-mode-tabs" role="tablist" aria-label="编辑与预览模式">
                           <button type="button" class="editor-mode-btn active" data-emode="edit">编辑</button>
                           <button type="button" class="editor-mode-btn" data-emode="split">分屏预览</button>
@@ -898,45 +1054,74 @@
         </label>
         <div id="webPlatformHint" class="muted" style="font-size:12px;margin-top:4px"></div>
       </div>
-      <div class="form-grid">
-        <div class="field span-2">
-          <label>LLM Base URL（OpenAI 兼容接口；公网模式需 https://）</label>
-          <input id="cfgBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" />
+
+      <div id="cfgStorageStatusBanner" class="cfg-status-banner">
+        <div class="cfg-status-left">
+          <span id="cfgConnStatePill" class="pill pill-muted">未配置</span>
+          <span id="cfgStorageWhereText" class="muted">密钥仅用于发起写作请求，不会对外公开。</span>
         </div>
+      </div>
+
+      <div class="cfg-step-label"><span class="cfg-step-num">1</span>选择模型服务商</div>
+      <div id="cfgProviderBar" class="provider-grid" role="group" aria-label="快捷选择模型服务商">
+        <button type="button" class="provider-chip" data-provider="deepseek">DeepSeek</button>
+        <button type="button" class="provider-chip" data-provider="qwen">通义千问</button>
+        <button type="button" class="provider-chip" data-provider="siliconflow">硅基流动</button>
+        <button type="button" class="provider-chip" data-provider="moonshot">Moonshot</button>
+        <button type="button" class="provider-chip" data-provider="openai">OpenAI</button>
+        <button type="button" id="providerOllamaBtn" class="provider-chip" data-provider="ollama">本地 Ollama</button>
+        <button type="button" class="provider-chip" data-provider="custom">自定义接口</button>
+      </div>
+
+      <div class="cfg-step-label"><span class="cfg-step-num">2</span>输入 API Key 与主模型</div>
+      <div class="form-grid">
         <div class="field">
-          <label>API Key（留空表示保留已存密钥）</label>
+          <label for="cfgApiKey">API Key（留空表示保留已存密钥）</label>
           <input id="cfgApiKey" type="password" placeholder="sk-..." />
         </div>
         <div class="field">
-          <label>默认主模型</label>
+          <label for="cfgModel">默认主模型</label>
           <input id="cfgModel" type="text" placeholder="deepseek-chat" />
         </div>
-        <div id="localOnlyTimeout" class="field">
-          <label>请求超时 (秒)</label>
-          <input id="cfgTimeout" type="number" min="10" max="600" />
-        </div>
-        <div id="localOnlyConcurrency" class="field">
-          <label>并发写作数</label>
-          <input id="cfgConcurrency" type="number" min="1" max="10" />
-        </div>
       </div>
-      <div style="margin:6px 0 10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-        <label class="checkbox-lbl"><input id="cfgClearKey" type="checkbox" /> 清除已保存的 API Key</label>
+      <div style="margin:8px 0 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <label class="checkbox-lbl"><input id="cfgClearKey" type="checkbox" /> 清除已保存的 API Key</label>
+          <label id="localSessionKeyWrap" class="checkbox-lbl" title="勾选后 API Key 仅保留在当前服务内存中，重启即清空，不写入磁盘"><input id="cfgSessionOnly" type="checkbox" /> 仅本次会话有效（不落盘）</label>
+        </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span id="llmTestResult" class="muted" style="font-size:12px"></span>
-          <button id="btnTestLlm" type="button" class="btn btn-ghost btn-xs">🧪 测试模型连通性</button>
+          <button id="btnTestLlm" type="button" class="btn btn-secondary btn-sm" title="平台默认模型测试会按实际极小 Token 计费，BYOK 自有密钥免扣积分">测试连接</button>
         </div>
       </div>
-      <div class="sub-card">
-        <div style="font-size:13px;font-weight:600;margin-bottom:8px">分阶段模型覆盖（可选，留空继承主模型）</div>
-        <div class="form-grid">
-          <div class="field"><label>规划 (plan)</label><input id="cfgMPlan" type="text" placeholder="如 deepseek-reasoner" /></div>
-          <div class="field"><label>文献 (literature)</label><input id="cfgMLit" type="text" /></div>
-          <div class="field"><label>写作 (write)</label><input id="cfgMWrite" type="text" /></div>
-          <div class="field"><label>审稿 (review)</label><input id="cfgMReview" type="text" placeholder="如 deepseek-reasoner" /></div>
-          <div class="field"><label>统合 (edit)</label><input id="cfgMEdit" type="text" /></div>
+
+      <details id="cfgAdvancedFold" class="adv-fold">
+        <summary>高级参数与分阶段模型覆盖（Base URL / 超时并发 / 推理与写作模型分离）</summary>
+        <div class="adv-fold-body">
+          <div class="form-grid" style="margin-top:8px">
+            <div class="field span-2">
+              <label for="cfgBaseUrl">LLM Base URL（OpenAI 兼容接口；公网模式需 https://）</label>
+              <input id="cfgBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" />
+            </div>
+            <div id="localOnlyTimeout" class="field">
+              <label for="cfgTimeout">请求超时 (秒)</label>
+              <input id="cfgTimeout" type="number" min="10" max="600" />
+            </div>
+            <div id="localOnlyConcurrency" class="field">
+              <label for="cfgConcurrency">并发写作数</label>
+              <input id="cfgConcurrency" type="number" min="1" max="10" />
+            </div>
+          </div>
+          <div style="font-size:12.5px;font-weight:600;margin:12px 0 8px;color:var(--text-soft)">分阶段模型覆盖（可选，留空继承主模型）</div>
+          <div class="form-grid">
+            <div class="field"><label for="cfgMPlan">规划 (plan)</label><input id="cfgMPlan" type="text" placeholder="如 deepseek-reasoner" /></div>
+            <div class="field"><label for="cfgMLit">文献 (literature)</label><input id="cfgMLit" type="text" /></div>
+            <div class="field"><label for="cfgMWrite">写作 (write)</label><input id="cfgMWrite" type="text" /></div>
+            <div class="field"><label for="cfgMReview">审稿 (review)</label><input id="cfgMReview" type="text" placeholder="如 deepseek-reasoner" /></div>
+            <div class="field"><label for="cfgMEdit">统合 (edit)</label><input id="cfgMEdit" type="text" /></div>
+          </div>
         </div>
-      </div>
+      </details>
       <div id="localSourcesCard" class="sub-card">
         <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
           <strong style="font-size:13px">真实文献数据源</strong>
@@ -1207,9 +1392,9 @@
               <div class="oc-head"><strong>BYOK · 自有密钥</strong><span class="pill pill-ok">推荐</span></div>
               <p class="muted">填入你自己的 DeepSeek / 通义 / OpenAI 兼容 API Key，直接调用模型，不扣平台积分。</p>
               <ul>
-                <li>密钥经强加密保护保存</li>
+                <li>Web 版采用 Fernet 加密入库</li>
+                <li>Local 版自动本机加密（支持仅会话有效）</li>
                 <li>支持规划/审稿与写作分离选型</li>
-                <li>长论文成本更低更自由</li>
               </ul>
             </div>
             <div class="onboard-card">
@@ -1271,7 +1456,7 @@
           <div class="onboard-tips">
             <strong>💡 新手 3 条避坑铁律</strong>
             <ul>
-              <li><strong>先文献，后写作（建议 ≥10 篇）：</strong>正文只会引用已勾选的真实文献编号，先备齐文献能大幅减少缺引与越界角标。</li>
+              <li id="onboardRefRule"><strong>先文献，后写作（按模板建议篇数，学校要求优先）：</strong>正文只会引用已勾选的真实文献编号，先备齐文献能大幅减少缺引与越界角标。</li>
               <li><strong>善用「单节 AI 重写」：</strong>某一段不满意不用整篇重写，在「3. 章节写作」选中该节补充写作意图后再重写更省时省额度。</li>
               <li><strong>导出前一定点一次「统一术语 + 重排引用」：</strong>在「4. 审稿与质检」收尾清理后，导出 Word 的三线表、脚注编号与参考文献顺序才会严丝合缝。</li>
             </ul>
@@ -1444,6 +1629,7 @@
       </div>
       <div class="modal-foot">
         <button id="btnDialogCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="btnDialogSecondary" class="btn btn-secondary hidden" type="button">次选项</button>
         <button id="btnDialogOk" class="btn btn-primary" type="button">确认</button>
       </div>
     </div>
@@ -1452,8 +1638,8 @@
   <div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
 
   <div id="toast" class="toast"></div>
-  <script src="/js/utils.js?v=2.6.2"></script>
-  <script type="module" src="/js/app.js?v=2.6.2"></script>
-  <script src="/js/motion.js?v=2.6.2"></script>
+  <script src="/js/utils.js?v=2.6.3"></script>
+  <script type="module" src="/js/app.js?v=2.6.3"></script>
+  <script src="/js/motion.js?v=2.6.3"></script>
 </body>
 </html>

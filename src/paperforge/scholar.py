@@ -114,17 +114,37 @@ def _detect_lang(raw_lang: str | None, title: str = "", container: str = "") -> 
 
 
 def is_ref_unverified(ref: dict[str, Any]) -> bool:
-    """Return True when a reference lacks core bibliographic fields needed for verification."""
+    """Return True when a reference lacks minimum core bibliographic fields for verification."""
     has_author = bool(str(ref.get("authors") or "").strip())
     has_year = bool(str(ref.get("year") or "").strip())
     has_src_or_url = bool(
         str(ref.get("source") or "").strip()
         or str(ref.get("container") or "").strip()
         or str(ref.get("url") or "").strip()
+        or str(ref.get("doi") or "").strip()
     )
-    if has_author and (has_year or has_src_or_url):
-        return False
-    return not has_author and (not has_year or not has_src_or_url)
+    if not has_author:
+        return True
+    if not has_year and not has_src_or_url:
+        return True
+    return False
+
+
+_CJK_NAME_RE = re.compile(r"^[\u4e00-\u9fff·]+$")
+
+
+def _format_crossref_author(author: dict[str, Any]) -> str:
+    """Format Crossref author dicts keeping Chinese family+given order intact (SCH-07)."""
+    if not isinstance(author, dict):
+        return ""
+    org_name = _clean(author.get("name"))
+    if org_name:
+        return org_name
+    given = _clean(author.get("given"))
+    family = _clean(author.get("family"))
+    if family and given and _CJK_NAME_RE.match(family) and _CJK_NAME_RE.match(given):
+        return f"{family}{given}"
+    return " ".join(x for x in (given, family) if x).strip()
 
 
 def _norm_title_key(title: str) -> str:
@@ -299,7 +319,7 @@ async def search_crossref(
             continue
         auths = []
         for a in (it.get("author") or [])[:6]:
-            nm = " ".join(x for x in (a.get("given", ""), a.get("family", "")) if x).strip()
+            nm = _format_crossref_author(a)
             if nm:
                 auths.append(nm)
         yr = ""
@@ -414,25 +434,47 @@ async def search_semantic(
 # ------------------------------------------------------------------ Aggregation & Ranking
 def dedup_references(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen_doi: dict[str, dict[str, Any]] = {}
-    seen_title: dict[str, dict[str, Any]] = {}
+    seen_title: dict[str, list[dict[str, Any]]] = {}
     out: list[dict[str, Any]] = []
     enrich_keys = ("authors", "source", "year", "volume", "issue", "pages", "doi", "url", "abstract")
+
+    def _first_author(r: dict[str, Any]) -> str:
+        return re.sub(r"\W", "", str(r.get("authors") or "").split(",")[0].lower())[:20]
+
     for r in refs:
-        d = str(r.get("doi") or "").strip().lower()
+        d = _norm_doi(str(r.get("doi") or "")).lower()
         t = _norm_title_key(str(r.get("title") or ""))
         if not t:
             continue
-        existing = seen_doi.get(d) if d and d in seen_doi else seen_title.get(t)
+
+        existing: dict[str, Any] | None = seen_doi.get(d) if (d and d in seen_doi) else None
+        if existing is None:
+            for cand in seen_title.get(t, []):
+                cand_d = _norm_doi(str(cand.get("doi") or "")).lower()
+                # Never merge two records carrying distinct non-empty DOIs (SCH-05)
+                if d and cand_d and d != cand_d:
+                    continue
+                y1, y2 = str(cand.get("year") or "")[:4], str(r.get("year") or "")[:4]
+                if y1 and y2 and y1 != y2:
+                    continue
+                a1, a2 = _first_author(cand), _first_author(r)
+                if a1 and a2 and a1 != a2 and not (d and cand_d == d):
+                    continue
+                existing = cand
+                break
+
         if existing is not None:
             for k in enrich_keys:
                 if not existing.get(k) and r.get(k):
                     existing[k] = r[k]
             if not existing.get("cites") and r.get("cites"):
                 existing["cites"] = r["cites"]
+            if d and d not in seen_doi:
+                seen_doi[d] = existing
             continue
         if d:
             seen_doi[d] = r
-        seen_title[t] = r
+        seen_title.setdefault(t, []).append(r)
         out.append(r)
     return out
 
@@ -584,6 +626,9 @@ async def search_all(
     return res["items"]
 
 
+_ORIG_SEARCH_ALL = search_all
+
+
 # Re-export multi-format importers for backward compatibility
 from .scholar_import import (  # noqa: E402,F401
     _date_or_year,
@@ -607,6 +652,7 @@ from .scholar_import import (  # noqa: E402,F401
     decode_reference_bytes,
     parse_pasted_references,
     parse_references_import,
+    parse_references_import_report,
 )
 
 

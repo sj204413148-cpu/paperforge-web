@@ -6,10 +6,11 @@ import mimetypes
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Body, Depends, FastAPI, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from . import (
@@ -30,6 +31,7 @@ from .config import (
     get_cors_origins,
     get_deploy_mode,
     get_platform_llm_config,
+    get_redis_url,
     is_web_mode,
     llm_ready,
     masked_config,
@@ -107,7 +109,7 @@ async def lifespan(_: FastAPI):
     if is_web_mode():
         ensure_bootstrap_admin()
     else:
-        storage.recover_stale_jobs()
+        storage.recover_stale_jobs(stale_seconds=0, force_all=True)
     yield
 
 
@@ -162,20 +164,48 @@ async def _security_and_cache_middleware(request: Request, call_next):
 # ================================================================== System & Meta
 @app.get("/api/v1/health")
 def health():
-    return ok({
+    db_ok = False
+    try:
+        with storage.get_engine().connect() as conn:
+            conn.execute(text("SELECT 1")).scalar_one()
+        db_ok = True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Health check DB probe failed: %s", exc)
+
+    redis_ok: bool | None = None
+    redis_url = get_redis_url() if is_web_mode() else None
+    if redis_url:
+        try:
+            import redis
+
+            client = redis.from_url(redis_url, socket_timeout=2, socket_connect_timeout=2)
+            try:
+                redis_ok = bool(client.ping())
+            finally:
+                client.close()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Health check Redis probe failed: %s", exc)
+            redis_ok = False
+
+    payload = {
         "version": __version__,
         "deploy_mode": get_deploy_mode(),
         "llm_ready": llm_ready(get_platform_llm_config()) if is_web_mode() else llm_ready(),
-        "db": True,
-    })
+        "db": db_ok,
+        **({"redis": redis_ok} if redis_ok is not None else {}),
+    }
+    if not db_ok or redis_ok is False:
+        return JSONResponse(status_code=503, content={"ok": False, "data": payload, "detail": "服务核心依赖不可用"})
+    return ok(payload)
 
 
 @app.get("/api/v1/meta")
-def meta():
+def meta(request: Request):
     return ok({
         "version": __version__,
         "deploy_mode": get_deploy_mode(),
         "auth_required": is_web_mode(),
+        "authenticated": auth.has_valid_session(request),
         "allow_signup": billing.effective_allow_signup() if is_web_mode() else True,
         "require_email_verification": billing.effective_require_email_verification() if is_web_mode() else False,
         "smtp_ready": smtp_ready(),
@@ -200,7 +230,10 @@ def put_config(
     _: auth.AuthUser = Depends(auth.require_admin),
 ):
     if is_web_mode():
-        return ok(masked_config())
+        raise HTTPException(
+            405,
+            "Web 模式下平台默认模型由服务端环境变量管理，个人模型与 BYOK 密钥请通过 /api/v1/me/llm-config 配置",
+        )
     save_config(payload)
     return ok(masked_config())
 

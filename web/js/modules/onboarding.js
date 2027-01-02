@@ -52,6 +52,13 @@ export function createOnboardingModule(ctx) {
     });
 
     if (step === 0) renderOnboardingLiveStatus();
+    if (step === 2) {
+      const ruleEl = $('#onboardRefRule');
+      if (ruleEl) {
+        const minRefs = Number(S.manifest?.min_refs || 8);
+        ruleEl.innerHTML = `<strong>先文献，后写作（当前模板建议 ≥${minRefs} 篇，以学校要求为准）：</strong>正文只会引用已勾选的真实文献编号，先备齐文献能大幅减少缺引与越界角标。`;
+      }
+    }
     if (step === 3) {
       const hidden = safeGetStorage(GUIDE_HIDE_KEY) === '1';
       $('#onboardRestoreWrap')?.classList.toggle('hidden', !hidden);

@@ -5,14 +5,111 @@ export function createAccountAdminModule(ctx) {
     uiConfirm, uiPrompt, loadConfig, refreshMe, loadMeta, copyText
   } = ctx;
 
+  const PROVIDER_PRESETS = {
+    deepseek: { label: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+    qwen: { label: '通义千问', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+    siliconflow: { label: '硅基流动', url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
+    moonshot: { label: 'Moonshot', url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
+    openai: { label: 'OpenAI', url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    ollama: { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b' },
+  };
+  let _providerBound = false;
+
+  function detectProvider(baseUrl) {
+    const clean = String(baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+    if (!clean) return 'deepseek';
+    for (const [key, p] of Object.entries(PROVIDER_PRESETS)) {
+      if (clean === p.url.replace(/\/+$/, '').toLowerCase()) return key;
+    }
+    return 'custom';
+  }
+
+  function syncSettingsStatusBanner(hasKey, isVerified = false) {
+    const pill = $('#cfgConnStatePill');
+    const where = $('#cfgStorageWhereText');
+    const web = isWeb();
+    if (pill) {
+      if (isVerified) {
+        pill.className = 'pill pill-ok';
+        pill.textContent = '✓ 已连接';
+      } else if (hasKey || $('#cfgApiKey')?.value.trim()) {
+        pill.className = 'pill pill-warn';
+        pill.textContent = '已填写 · 待测';
+      } else {
+        pill.className = 'pill pill-muted';
+        pill.textContent = '未配置';
+      }
+    }
+    if (where) {
+      if (web) {
+        where.textContent = '密钥经 Fernet 强加密保存在您的云端账户中，仅在发起请求时于服务端内存解密调用。';
+      } else if ($('#cfgSessionOnly')?.checked) {
+        where.textContent = '当前已开启「仅本次会话有效」：密钥仅驻留服务内存，不写入磁盘文件。';
+      } else {
+        where.textContent = '密钥经本机密钥加密保存在本地 config.json，数据不出本机。';
+      }
+    }
+  }
+
+  function setActiveProviderChip(key) {
+    $$('#cfgProviderBar .provider-chip').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.provider === key);
+    });
+  }
+
+  function bindProviderControls() {
+    if (_providerBound) return;
+    _providerBound = true;
+    const presetModels = new Set(Object.values(PROVIDER_PRESETS).map((p) => p.model));
+    $$('#cfgProviderBar .provider-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.provider;
+        setActiveProviderChip(key);
+        const testBtn = $('#btnTestLlm');
+        testBtn?.classList.remove('is-verified');
+        if (testBtn && !testBtn.disabled) testBtn.textContent = '测试连接';
+        if ($('#llmTestResult')) $('#llmTestResult').textContent = '';
+        if (key === 'custom') {
+          const fold = $('#cfgAdvancedFold');
+          if (fold) fold.open = true;
+          setTimeout(() => $('#cfgBaseUrl')?.focus({ preventScroll: true }), 40);
+          return;
+        }
+        const preset = PROVIDER_PRESETS[key];
+        if (!preset) return;
+        $('#cfgBaseUrl').value = preset.url;
+        const curModel = ($('#cfgModel').value || '').trim();
+        if (!curModel || presetModels.has(curModel)) $('#cfgModel').value = preset.model;
+        syncSettingsStatusBanner(!!(S.config?.has_api_key || S.llmConfig?.has_api_key), false);
+      });
+    });
+    $('#cfgSessionOnly')?.addEventListener('change', () => {
+      syncSettingsStatusBanner(!!S.config?.has_api_key, false);
+    });
+    $('#cfgApiKey')?.addEventListener('input', () => {
+      const testBtn = $('#btnTestLlm');
+      testBtn?.classList.remove('is-verified');
+      if (testBtn && !testBtn.disabled) testBtn.textContent = '测试连接';
+      syncSettingsStatusBanner(!!(S.config?.has_api_key || S.llmConfig?.has_api_key), false);
+    });
+  }
+
   /* ================================================================ Modals: Settings, Credits, PAT & Admin */
   async function openSettingsModal() {
+    bindProviderControls();
     const web = isWeb();
     $('#webByokBanner').classList.toggle('hidden', !web);
     $('#localOnlyTimeout').classList.toggle('hidden', web);
     $('#localOnlyConcurrency').classList.toggle('hidden', web);
     $('#localSourcesCard').classList.toggle('hidden', web);
+    $('#providerOllamaBtn')?.classList.toggle('hidden', web);
+    $('#localSessionKeyWrap')?.classList.toggle('hidden', web);
     $('#changePwdBox')?.classList.toggle('hidden', !web);
+    const testBtn = $('#btnTestLlm');
+    if (testBtn) {
+      testBtn.classList.remove('is-verified', 'is-loading');
+      testBtn.textContent = '测试连接';
+    }
     if ($('#llmTestResult')) $('#llmTestResult').textContent = '';
     $('#settingsModalTitle').textContent = web ? '个人模型与 BYOK 设置' : '模型与数据源设置';
 
@@ -34,6 +131,12 @@ export function createAccountAdminModule(ctx) {
       $('#cfgMWrite').value = sm.write || '';
       $('#cfgMReview').value = sm.review || '';
       $('#cfgMEdit').value = sm.edit || '';
+      const pk = detectProvider(c.base_url);
+      setActiveProviderChip(pk);
+      const hasStageOverride = Object.values(sm).some((v) => String(v || '').trim().length > 0);
+      if ($('#cfgAdvancedFold')) $('#cfgAdvancedFold').open = (pk === 'custom' || hasStageOverride);
+      const curSig = `byok|${(c.base_url || '').trim()}|${(c.llm_model || 'deepseek-chat').trim()}|${c.has_api_key ? '1' : '0'}`;
+      syncSettingsStatusBanner(!!c.has_api_key, !!(S.llmVerifiedSig && S.llmVerifiedSig === curSig));
       openModal('modalSettings');
       return;
     }
@@ -53,6 +156,12 @@ export function createAccountAdminModule(ctx) {
     $('#cfgMWrite').value = sm.write || '';
     $('#cfgMReview').value = sm.review || '';
     $('#cfgMEdit').value = sm.edit || '';
+    const pk = detectProvider(c.llm_base_url);
+    setActiveProviderChip(pk);
+    const hasStageOverride = Object.values(sm).some((v) => String(v || '').trim().length > 0);
+    if ($('#cfgAdvancedFold')) $('#cfgAdvancedFold').open = (pk === 'custom' || hasStageOverride);
+    const curSig = `${c.effective_mode || 'local'}|${(c.llm_base_url || '').trim()}|${(c.llm_model || 'deepseek-chat').trim()}|${c.has_api_key ? '1' : '0'}`;
+    syncSettingsStatusBanner(!!c.has_api_key, !!(S.llmVerifiedSig && S.llmVerifiedSig === curSig));
     $('#cfgOaMail').value = c.openalex_mailto || '';
     $('#cfgCrMail').value = c.crossref_mailto || '';
     $('#cfgS2Key').value = '';
@@ -63,6 +172,59 @@ export function createAccountAdminModule(ctx) {
     $('#cfgSrcCr').checked = srcs.crossref !== false;
     $('#cfgSrcS2').checked = !!srcs.semantic;
     openModal('modalSettings');
+  }
+
+  async function testLlmConnection(e) {
+    const btn = e?.currentTarget || $('#btnTestLlm');
+    const out = $('#llmTestResult');
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.remove('is-verified');
+      btn.classList.add('is-loading');
+      btn.textContent = '测试中…';
+    }
+    if (out) out.textContent = '正在探测连通性…';
+    try {
+      const res = await api('/api/v1/me/llm-test', {
+        method: 'POST',
+        body: {
+          use_byok: isWeb() ? $('#cfgUseByok').checked : true,
+          base_url: $('#cfgBaseUrl').value.trim(),
+          api_key: $('#cfgApiKey').value.trim(),
+          llm_model: $('#cfgModel').value.trim() || 'deepseek-chat',
+        },
+      });
+      const feeNote = (isWeb() && res.credits_charged > 0)
+        ? ` · 消耗 ${res.credits_charged} 积分（剩余 ${res.credit_balance ?? S.user?.credit_balance ?? 0}）`
+        : '';
+      if (out) out.textContent = `✓ 连通正常（${res.model} · ${res.latency_ms}ms${feeNote}）`;
+      if (btn) {
+        btn.classList.add('is-verified');
+        btn.textContent = '✓ 已连接';
+      }
+      const effMode = isWeb() ? ($('#cfgUseByok').checked ? 'byok' : 'platform') : (S.config?.effective_mode || 'local');
+      const hasKey = !!($('#cfgApiKey').value.trim() || S.config?.has_api_key || S.llmConfig?.has_api_key);
+      S.llmVerifiedSig = `${effMode}|${$('#cfgBaseUrl').value.trim()}|${$('#cfgModel').value.trim() || 'deepseek-chat'}|${hasKey ? '1' : '0'}`;
+      syncSettingsStatusBanner(hasKey, true);
+      if (isWeb()) await refreshMe().catch(() => {});
+      loadConfig().catch(() => {});
+      toast(`模型接口连通测试通过${feeNote}`);
+    } catch (err) {
+      S.llmVerifiedSig = '';
+      if (out) out.textContent = `未连通：${err.message}`;
+      if (btn) {
+        btn.classList.remove('is-verified');
+        btn.textContent = '重试连接';
+      }
+      syncSettingsStatusBanner(!!(S.config?.has_api_key || S.llmConfig?.has_api_key), false);
+      loadConfig().catch(() => {});
+      toast(err.message, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove('is-loading');
+      }
+    }
   }
 
   async function saveSettings() {
@@ -109,11 +271,12 @@ export function createAccountAdminModule(ctx) {
       if ($('#cfgClearKey').checked) patch.clear_api_key = true;
       if ($('#cfgS2Key').value.trim()) patch.semantic_api_key = $('#cfgS2Key').value.trim();
       if ($('#cfgClearS2Key')?.checked) patch.clear_semantic_key = true;
+      if ($('#cfgSessionOnly')?.checked) patch.session_only = true;
       await api('/api/v1/config', { method: 'POST', body: patch });
       S.llmVerifiedSig = '';
       await loadConfig();
       closeModal('modalSettings');
-      toast('配置已保存');
+      toast(patch.session_only ? '配置已保存（密钥仅本次会话有效，未写入磁盘）' : '配置已保存（密钥已本机加密落盘）');
     } catch (e) { toast(e.message, true); }
   }
 
@@ -125,16 +288,22 @@ export function createAccountAdminModule(ctx) {
       if (!rows.length) {
         $('#creditLedgerWrap').innerHTML = '<div class="empty-hint">暂无额度变动记录</div>';
       } else {
-        $('#creditLedgerWrap').innerHTML = `<table class="data-table">
-          <thead><tr><th>时间</th><th>说明</th><th>模型</th><th>变动</th><th>结余</th></tr></thead>
-          <tbody>${rows.map((r) => `<tr>
+        $('#creditLedgerWrap').innerHTML = `<div class="table-wrap"><table class="data-table">
+          <thead><tr><th>时间</th><th>说明</th><th>模型</th><th>Tokens</th><th>变动</th><th>结余</th></tr></thead>
+          <tbody>${rows.map((r) => {
+            const tokStr = (r.prompt_tokens || r.completion_tokens)
+              ? `${r.prompt_tokens || 0}/${r.completion_tokens || 0}`
+              : '-';
+            return `<tr>
             <td>${esc(new Date(r.created_at * 1000).toLocaleString())}</td>
             <td>${esc(r.reason || '')}</td>
             <td>${esc(r.model || '-')}</td>
-            <td style="color:${r.delta >= 0 ? '#16a34a' : '#dc2626'}"><strong>${r.delta >= 0 ? '+' : ''}${r.delta}</strong></td>
+            <td>${esc(tokStr)}</td>
+            <td style="color:${r.delta > 0 ? '#16a34a' : (r.delta < 0 ? '#dc2626' : 'var(--muted)')}"><strong>${r.delta >= 0 ? '+' : ''}${r.delta}</strong></td>
             <td>${r.balance_after}</td>
-          </tr>`).join('')}</tbody>
-        </table>`;
+          </tr>`;
+          }).join('')}</tbody>
+        </table></div>`;
       }
       openModal('modalCredits');
     } catch (e) { toast(e.message, true); }
@@ -318,5 +487,5 @@ export function createAccountAdminModule(ctx) {
 
 
 
-  return { openSettingsModal, saveSettings, openCreditsModal, openTokensModal, refreshTokensList, loadAdminOverview, loadAdminUsers, loadAdminRedeemCodes, openAdminModal, openTemplatesModal, refreshTemplatesList };
+  return { openSettingsModal, saveSettings, testLlmConnection, openCreditsModal, openTokensModal, refreshTokensList, loadAdminOverview, loadAdminUsers, loadAdminRedeemCodes, openAdminModal, openTemplatesModal, refreshTemplatesList };
 }

@@ -16,8 +16,8 @@ PROFILES: dict[str, dict[str, Any]] = {
     "毕业初稿": {
         "desc": "本科/硕博学位论文：完整研究闭环（绪论—综述—方法/设计—分析/实验—结论）",
         "fields": [
-            _field("college", "学院", "如：大数据与计算机科学学院"),
-            _field("major", "学科/专业", "如：数字媒体技术 / 计算机科学与技术"),
+            _field("college", "学院", "如：经济管理学院 / 计算机学院 / 教育学院"),
+            _field("major", "学科/专业", "如：经济学 / 计算机科学与技术 / 教育学"),
             _field("grade", "年级", "如：2023级"),
             _field("student_name", "学生姓名", ""),
             _field("student_id", "学号", ""),
@@ -42,7 +42,7 @@ PROFILES: dict[str, dict[str, Any]] = {
     "开题报告": {
         "desc": "开题报告：选题意义、研究动态、思路/方法/技术路线、三阶段进度与参考文献",
         "fields": [
-            _field("college", "学院", "如：大数据与计算机科学学院"),
+            _field("college", "学院", "如：经济管理学院 / 计算机学院 / 教育学院"),
             _field("major", "学科/专业"),
             _field("grade", "年级/级别", "如：2023级"),
             _field("student_name", "学生姓名"),
@@ -72,8 +72,8 @@ PROFILES: dict[str, dict[str, Any]] = {
     "设计方案报告": {
         "desc": "毕业设计方案报告（毕业设计类开题前必交，约1500字）：发展历程—设计内容—功能—风格—思路—总结",
         "fields": [
-            _field("college", "学院", "如：大数据与计算机科学学院"),
-            _field("major", "专业", "如：数字媒体技术 / 软件工程"),
+            _field("college", "学院", "如：经济管理学院 / 计算机学院 / 教育学院"),
+            _field("major", "专业", "如：软件工程 / 法学 / 经济学"),
             _field("grade", "年级", "如：2023级"),
             _field("student_name", "学生姓名"),
             _field("student_id", "学号"),
@@ -117,7 +117,7 @@ PROFILES: dict[str, dict[str, Any]] = {
     "文献综述": {
         "desc": "文献综述（毕业论文类开题前必交，约2000字，参考文献≥10篇）：前言—正文—总结",
         "fields": [
-            _field("college", "学院", "如：大数据与计算机科学学院"),
+            _field("college", "学院", "如：经济管理学院 / 计算机学院 / 教育学院"),
             _field("major", "专业"),
             _field("grade", "年级"),
             _field("student_name", "学生姓名"),

@@ -121,13 +121,14 @@ def test_p0_05_ref_toggle_keeps_citation_pointing_to_same_paper():
 
 # ================================================================ P0 #06, #07, #08: Math/code protection & range boundaries
 def test_p0_06_p1_07_p1_08_citations_protect_math_code_and_ranges():
-    sample = "归一化到[0, 1]，范围在[1, 100]，数组 A[0] 与 x[1]，行内 `arr[2]`，公式 $z[1,2]$，真实引用[2-5]和[1-32]。"
+    sample = "归一化到[0, 1]，范围在[1, 100]，数组 A[0] 与 x[1]，行内 `arr[2]`，公式 $z[1,2]$，混合[2, 99]，越界范围[1-99]和[1-32]。"
     cleaned = consistency.strip_bad_citations(sample, 3)
     assert "归一化到[0, 1]" in cleaned
     assert "范围在[1, 100]" in cleaned
     assert "A[0]" in cleaned and "x[1]" in cleaned
     assert "`arr[2]`" in cleaned and "$z[1,2]$" in cleaned
-    assert "真实引用[2,3]" in cleaned
+    assert "混合[2]" in cleaned
+    assert "[1-99]" not in cleaned and "[1-3]" not in cleaned and "[1-32]" not in cleaned
 
     # [1-32] must NOT be wiped during remap
     mapping = {i: i for i in range(1, 33)}

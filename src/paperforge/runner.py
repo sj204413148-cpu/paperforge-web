@@ -8,10 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import secrets
+import threading
 import time
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
-from . import billing, consistency, orchestrator, prompts, storage
+import redis
+
+from . import billing, consistency, crypto, orchestrator, prompts, storage
 from .config import (
     get_max_concurrent_jobs_per_user,
     get_redis_url,
@@ -19,15 +25,76 @@ from .config import (
     llm_ready,
 )
 from .event_bus import event_bus
-from .llm import AsyncLLMClient, LLMError, LLMResult
+from .llm import AsyncLLMClient, LLMError, LLMResult, sanitize_error_message
 
 log = logging.getLogger(__name__)
 
 STAGE_ORDER = ["plan", "literature", "write", "review", "edit"]
 MAX_REVISE_SECTIONS = 10
 MIN_CHARS_FOR_REVISION = 60
+JOB_HEARTBEAT_INTERVAL = 20
 
 ACTIVE_TASKS: dict[str, asyncio.Task] = {}
+_START_JOB_LOCKS_GUARD = threading.Lock()
+_START_JOB_LOCKS: dict[str, threading.Lock] = {}
+_UNLOCK_LUA = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+    return redis.call("DEL", KEYS[1])
+end
+return 0
+"""
+
+
+def _get_local_start_lock(user_id: str) -> threading.Lock:
+    with _START_JOB_LOCKS_GUARD:
+        lock = _START_JOB_LOCKS.get(user_id)
+        if lock is None:
+            lock = threading.Lock()
+            _START_JOB_LOCKS[user_id] = lock
+        return lock
+
+
+@contextmanager
+def _user_start_job_lock(user_id: str, timeout_s: float = 10.0, ttl_s: int = 30) -> Iterator[None]:
+    """Serialize start_job check+create across workers to prevent concurrency-limit TOCTOU."""
+    redis_url = get_redis_url() if is_web_mode() else None
+    if redis_url:
+        token = secrets.token_hex(16)
+        lock_key = f"paperforge:lock:start_job:{user_id}"
+        client: redis.Redis | None = None
+        acquired = False
+        try:
+            client = redis.from_url(redis_url, socket_timeout=2)
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                if client.set(lock_key, token, nx=True, ex=ttl_s):
+                    acquired = True
+                    break
+                time.sleep(0.05)
+            if not acquired:
+                raise RuntimeError("正在提交写作任务，请稍后重试")
+        except RuntimeError:
+            if client is not None:
+                client.close()
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Redis start_job lock unavailable (%s); falling back to process lock", exc)
+            if client is not None:
+                client.close()
+                client = None
+        if acquired and client is not None:
+            try:
+                yield
+            finally:
+                try:
+                    client.eval(_UNLOCK_LUA, 1, lock_key, token)
+                except Exception:
+                    pass
+                finally:
+                    client.close()
+            return
+    with _get_local_start_lock(user_id):
+        yield
 
 
 def _should_use_arq() -> bool:
@@ -45,6 +112,27 @@ def get_job_by_id(job_id: str) -> dict[str, Any] | None:
     return rec
 
 
+def _reap_dead_local_job(job: dict[str, Any] | None, *, mark_status: str = "error") -> bool:
+    """In single-process local mode, immediately reap orphaned running/queued jobs after a crash."""
+    if not job or _should_use_arq():
+        return False
+    if job.get("status") not in ("queued", "running"):
+        return False
+    jid = str(job["id"])
+    t = ACTIVE_TASKS.get(jid)
+    if t is not None and not t.done():
+        return False
+    err_msg = "" if mark_status == "cancelled" else "上次进程异常退出，任务已自动回收解锁，已完成章节已保留。"
+    storage.update_job(
+        jid,
+        status=mark_status,
+        cancel_requested=(mark_status == "cancelled"),
+        error=err_msg,
+        finished_at=time.time(),
+    )
+    return True
+
+
 async def start_job(
     pid: str,
     stages: list[str],
@@ -60,34 +148,41 @@ async def start_job(
     if not ordered_stages:
         raise ValueError("请至少选择一个阶段")
 
-    current = storage.get_latest_project_job(pid)
-    if current and current.get("status") in ("queued", "running"):
-        raise RuntimeError("该项目已有正在运行的任务，请等待完成或先取消")
+    with _user_start_job_lock(user_id):
+        current = storage.get_latest_project_job(pid)
+        if current and current.get("status") in ("queued", "running"):
+            if not _reap_dead_local_job(current, mark_status="error"):
+                raise RuntimeError("该项目已有正在运行的任务，请等待完成或先取消")
 
-    if is_web_mode():
-        max_jobs = get_max_concurrent_jobs_per_user()
-        if storage.count_active_user_jobs(user_id) >= max_jobs:
-            raise RuntimeError(f"您同时最多可运行 {max_jobs} 个写作任务，请等待当前任务完成或取消后再试")
+        cfg, billing_mode = billing.resolve_effective_llm_config(user_id)
+        strict_llm_stages = [s for s in ordered_stages if s != "edit"]
+        will_use_llm = bool(strict_llm_stages) or ("edit" in ordered_stages and llm_ready(cfg))
+        if strict_llm_stages and not llm_ready(cfg):
+            if is_web_mode():
+                raise RuntimeError("平台暂未配置默认模型接口，请在右上角「模型设置」中开启并填写您的自有 API Key (BYOK)。")
+            raise RuntimeError("未配置大模型接口（LLM_BASE_URL / LLM_API_KEY），无法运行内置智能体；可在设置中配置，或使用外部 Agent 协议。")
 
-    cfg, billing_mode = billing.resolve_effective_llm_config(user_id)
-    strict_llm_stages = [s for s in ordered_stages if s != "edit"]
-    will_use_llm = bool(strict_llm_stages) or ("edit" in ordered_stages and llm_ready(cfg))
-    if strict_llm_stages and not llm_ready(cfg):
-        if is_web_mode():
-            raise RuntimeError("平台暂未配置默认模型接口，请在右上角「模型设置」中开启并填写您的自有 API Key (BYOK)。")
-        raise RuntimeError("未配置大模型接口（LLM_BASE_URL / LLM_API_KEY），无法运行内置智能体；可在设置中配置，或使用外部 Agent 协议。")
+        if will_use_llm and billing_mode == "platform":
+            billing.check_sufficient_credits(user_id)
 
-    if will_use_llm and billing_mode == "platform":
-        billing.check_sufficient_credits(user_id)
-
-    job = storage.create_job(
-        pid,
-        user_id,
-        ordered_stages,
-        options or {},
-        billing_mode=billing_mode,
-        status="queued",
-    )
+        raw_key = str(cfg.get("llm_api_key") or "").strip()
+        auth_snap = {
+            "billing_mode": billing_mode,
+            "base_url": str(cfg.get("llm_base_url") or "").strip().rstrip("/"),
+            "llm_model": str(cfg.get("llm_model") or "").strip(),
+            "key_fp": crypto.sha256_hex(raw_key)[:16] if raw_key else "",
+        }
+        job_opts = {**(options or {}), "_auth_snapshot": auth_snap}
+        max_jobs = get_max_concurrent_jobs_per_user() if is_web_mode() else None
+        job = storage.create_job_atomic(
+            pid,
+            user_id,
+            ordered_stages,
+            job_opts,
+            billing_mode=billing_mode,
+            status="queued",
+            max_user_jobs=max_jobs,
+        )
     job_id = job["id"]
 
     if _should_use_arq():
@@ -101,8 +196,9 @@ async def start_job(
             finally:
                 await pool.close()
         except Exception as exc:
-            storage.update_job(job_id, status="error", error=f"任务入队失败：{exc}", finished_at=time.time())
-            raise RuntimeError(f"任务队列暂不可用：{exc}") from exc
+            safe_exc = sanitize_error_message(f"任务入队失败（{exc.__class__.__name__}）")
+            storage.update_job(job_id, status="error", error=safe_exc, finished_at=time.time())
+            raise RuntimeError("任务队列暂不可用，请稍后重试") from exc
     else:
         task = asyncio.create_task(execute_job(job_id))
         ACTIVE_TASKS[job_id] = task
@@ -123,10 +219,10 @@ async def cancel_job(pid: str) -> bool:
     task = ACTIVE_TASKS.get(job_id)
     if task and not task.done():
         task.cancel()
-    # Immediately finalize queued jobs so they cannot stay stuck blocking subsequent runs
-    if was_queued and (not task or task.done() or not _should_use_arq()):
-        storage.update_job(job_id, status="cancelled", cancel_requested=True, finished_at=time.time())
-        await event_bus.publish(job_id, "job_cancelled", message="任务已在排队阶段取消")
+    if (not _should_use_arq()) and (task is None or task.done() or was_queued):
+        _reap_dead_local_job(job, mark_status="cancelled")
+        await event_bus.publish(job_id, "job_cancelled", message="任务已取消")
+        return True
     return marked
 
 
@@ -152,7 +248,7 @@ class JobCancelled(Exception):
     pass
 
 
-async def execute_job(job_id: str) -> None:
+async def execute_job(job_id: str, *, worker_id: str = "") -> None:
     job = storage.get_job(job_id)
     if not job:
         return
@@ -164,17 +260,39 @@ async def execute_job(job_id: str) -> None:
         return
 
     user_id = str(job.get("user_id") or "local")
-    billing_mode = str(job.get("billing_mode") or "local")
+    locked_mode = str(job.get("billing_mode") or "local")
+    auth_snap = (job.get("options") or {}).get("_auth_snapshot") or {}
     try:
         cfg, effective_mode = billing.resolve_effective_llm_config(user_id)
-        billing_mode = effective_mode
+        if is_web_mode() and auth_snap:
+            if effective_mode != locked_mode:
+                raise RuntimeError(
+                    f"任务排队期间计费模式已变更（提交时为 {locked_mode}，当前为 {effective_mode}），"
+                    "已暂停执行以保护您的费用边界，请重新确认后发起。"
+                )
+            if locked_mode == "byok":
+                cur_key = str(cfg.get("llm_api_key") or "").strip()
+                cur_fp = crypto.sha256_hex(cur_key)[:16] if cur_key else ""
+                cur_url = str(cfg.get("llm_base_url") or "").strip().rstrip("/")
+                if not llm_ready(cfg) or cur_fp != auth_snap.get("key_fp") or cur_url != auth_snap.get("base_url"):
+                    raise RuntimeError("任务排队期间 BYOK 模型配置或密钥已变更，已暂停执行，请重新确认后发起。")
+            elif locked_mode == "platform":
+                billing.check_sufficient_credits(user_id)
+        billing_mode = locked_mode if (is_web_mode() and auth_snap) else effective_mode
     except Exception as exc:
-        msg = f"模型配置加载失败：{exc}"
+        msg = sanitize_error_message(str(exc) or exc.__class__.__name__)
         storage.update_job(job_id, status="error", error=msg, finished_at=time.time())
         await event_bus.publish(job_id, "job_error", message=msg)
         return
 
-    storage.update_job(job_id, status="running", billing_mode=billing_mode)
+    eff_worker_id = worker_id or f"local:{os.getpid()}"
+    storage.update_job(
+        job_id,
+        status="running",
+        billing_mode=billing_mode,
+        worker_id=eff_worker_id,
+        heartbeat_at=time.time(),
+    )
     runner = AgentRunner(job, cfg, billing_mode)
     await runner.run()
 
@@ -192,9 +310,16 @@ class AgentRunner:
         self.quota_exhausted = False
         self._has_partial_issue = False
         self._partial_messages: list[str] = []
+        self._protected_section_ids: set[str] = set()
+        if bool(self.options.get("only_empty")):
+            self._protected_section_ids = {
+                str(s["id"])
+                for s in storage.list_sections(self.pid)
+                if (s.get("content") or "").strip()
+            }
 
     def _check_abort(self) -> None:
-        if event_bus.is_cancel_requested(self.job_id):
+        if event_bus.is_cancel_requested(self.job_id) or storage.is_job_cancel_requested(self.job_id):
             raise JobCancelled()
         if self.quota_exhausted:
             raise billing.InsufficientCreditsError("平台积分余额已耗尽，已完成章节已保留。请补充额度或开启 BYOK 继续。")
@@ -269,6 +394,9 @@ class AgentRunner:
             json_mode=True,
         )
         await self._record(stage, res)
+        if getattr(res, "usage_missing", False):
+            await self._agent_event(stage, "progress", "上游模型未返回 token usage，已记入待核算记录")
+        self._check_abort()
         return extract_json(res.content)
 
     async def _chat_text_result(
@@ -288,6 +416,9 @@ class AgentRunner:
             max_tokens=max_tokens,
         )
         await self._record(stage, res)
+        if getattr(res, "usage_missing", False):
+            await self._agent_event(stage, "progress", "上游模型未返回 token usage，已记入待核算记录")
+        self._check_abort()
         return res
 
     async def _chat_text(
@@ -301,10 +432,21 @@ class AgentRunner:
         res = await self._chat_text_result(stage, system, prompt, temperature=temperature, max_tokens=max_tokens)
         return res.content
 
+    async def _job_heartbeat_loop(self) -> None:
+        while True:
+            try:
+                await asyncio.sleep(JOB_HEARTBEAT_INTERVAL)
+                storage.update_job(self.job_id, heartbeat_at=time.time())
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Job heartbeat update failed for %s: %s", self.job_id, exc)
+
     # ---------------------------------------------------------------- main loop
     async def run(self) -> None:
         self._has_partial_issue = False
         self._partial_messages: list[str] = []
+        hb_task = asyncio.create_task(self._job_heartbeat_loop())
         await event_bus.publish(
             self.job_id,
             "job_start",
@@ -330,11 +472,11 @@ class AgentRunner:
                     seconds=round(time.perf_counter() - t0, 1),
                     manifest=orchestrator.pipeline_manifest(self.pid),
                 )
+            self._check_abort()
             credits_used = 0
             balance_after = None
             if self.billing_mode == "platform":
-                ledger_rows = storage.list_credit_ledger(self.user_id, limit=200)
-                credits_used = sum(-int(r["delta"]) for r in ledger_rows if r.get("job_id") == self.job_id and int(r.get("delta") or 0) < 0)
+                credits_used = storage.sum_job_credits(self.user_id, self.job_id)
                 urow = storage.get_user_by_id(self.user_id)
                 balance_after = int(urow["credit_balance"]) if urow else 0
             storage.update_job(self.job_id, status="done", finished_at=time.time())
@@ -351,15 +493,21 @@ class AgentRunner:
             storage.update_job(self.job_id, status="cancelled", finished_at=time.time())
             await event_bus.publish(self.job_id, "job_cancelled", message="任务已取消")
         except billing.InsufficientCreditsError as exc:
-            msg = str(exc)
+            msg = sanitize_error_message(str(exc))
             storage.log_activity(self.pid, "job", "runner", "error", msg)
             storage.update_job(self.job_id, status="error", error=msg, finished_at=time.time())
             await event_bus.publish(self.job_id, "job_error", message=msg, code="quota_exceeded")
         except Exception as exc:  # noqa: BLE001
-            msg = str(exc) or exc.__class__.__name__
+            msg = sanitize_error_message(str(exc) or exc.__class__.__name__)
             storage.log_activity(self.pid, "job", "runner", "error", msg)
             storage.update_job(self.job_id, status="error", error=msg, finished_at=time.time())
             await event_bus.publish(self.job_id, "job_error", message=msg)
+        finally:
+            hb_task.cancel()
+            try:
+                await hb_task
+            except (asyncio.CancelledError, Exception):
+                pass
 
     # ---------------------------------------------------------------- stages
     async def stage_plan(self) -> dict[str, Any]:
@@ -402,6 +550,11 @@ class AgentRunner:
             keep_criteria=str(data.get("keep_criteria") or ""),
             drop_criteria=str(data.get("drop_criteria") or ""),
         )
+        if result.get("all_sources_failed") and not storage.list_references(self.pid, selected_only=True) and not self.options.get("allow_no_refs"):
+            err_detail = "；".join(f"{k}:{v}" for k, v in (result.get("source_errors") or {}).items())
+            msg = f"自动文献检索数据源全部失败或受限（{err_detail or '请检查网络'}），当前无可用文献，已暂停后续写作。请稍后重试或手动粘贴导入题录。"
+            await self._agent_event("literature", "error", msg, **result)
+            raise RuntimeError(msg)
         await self._agent_event(
             "literature", "done",
             f"入库 {result.get('added', 0)} 篇，自动勾选 {result.get('selected_added', 0)} 篇",
@@ -453,26 +606,49 @@ class AgentRunner:
                     return {"task_id": task["task_id"], "ok": False, "truncated": True, "filled": 0, "error": msg}
 
                 text = res.content
-                report = orchestrator.merge_results(self.pid, [text], allowed_section_ids=allowed_ids)
+                report = orchestrator.merge_results(
+                    self.pid,
+                    [text],
+                    allowed_section_ids=allowed_ids,
+                    baseline_hashes=task.get("section_baselines"),
+                    only_empty=only_empty,
+                    source_ref_ids=task.get("ref_snapshot_ids"),
+                )
                 if report.get("rejected_headings"):
                     msg = f"模型返回了非目标章节 {report['rejected_headings']}，已拦截并保存候选稿，未覆盖原稿"
                     await self._agent_event("write", "error", msg, agent=name, task_id=task["task_id"])
+                if report.get("conflict_headings"):
+                    msg = f"检测到在途人工修改冲突 {report['conflict_headings']}，已保存候选稿并保留您的最新原稿"
+                    await self._agent_event("write", "error", msg, agent=name, task_id=task["task_id"])
+                expected_ids = set(allowed_ids)
+                filled_ids = set(report.get("filled_ids") or [])
+                missing_ids = expected_ids - filled_ids
                 if not report["filled"]:
                     err_detail = (
-                        f"未能匹配并写入目标章节（可能存在错章/歧义/空输出）："
-                        f"未匹配={report['unknown_headings']}，被拦截={report.get('rejected_headings', [])}"
+                        f"未能匹配并写入目标章节（可能存在错章/歧义/冲突/空输出）："
+                        f"未匹配={report['unknown_headings']}，被拦截={report.get('rejected_headings', [])}，冲突={report.get('conflict_headings', [])}"
                     )
                     await self._agent_event("write", "error", err_detail, agent=name, task_id=task["task_id"])
                     return {"task_id": task["task_id"], "ok": False, "filled": 0, "error": err_detail}
 
+                if missing_ids:
+                    missing_heads = [s["heading"] for s in task["sections"] if s["id"] in missing_ids]
+                    part_msg = f"完成 {len(filled_ids)}/{len(expected_ids)} 节，遗漏或冲突：{', '.join(missing_heads)}"
+                    await self._agent_event(
+                        "write", "error", part_msg,
+                        agent=name, task_id=task["task_id"], filled=len(filled_ids), unknown=report["unknown_headings"],
+                    )
+                    return {"task_id": task["task_id"], "ok": False, "partial": True, "filled": len(filled_ids), "error": part_msg}
+
                 await self._agent_event(
-                    "write", "done", f"完成 {report['filled']}/{len(task['sections'])} 节",
-                    agent=name, task_id=task["task_id"], filled=report["filled"], unknown=report["unknown_headings"],
+                    "write", "done", f"完成 {len(filled_ids)}/{len(expected_ids)} 节",
+                    agent=name, task_id=task["task_id"], filled=len(filled_ids), unknown=report["unknown_headings"],
                 )
-                return {"task_id": task["task_id"], "ok": True, "filled": report["filled"]}
+                return {"task_id": task["task_id"], "ok": True, "filled": len(filled_ids)}
             except (LLMError, billing.InsufficientCreditsError) as exc:
-                await self._agent_event("write", "error", str(exc), agent=name, task_id=task["task_id"])
-                return {"task_id": task["task_id"], "ok": False, "error": str(exc)}
+                safe_err = sanitize_error_message(str(exc))
+                await self._agent_event("write", "error", safe_err, agent=name, task_id=task["task_id"])
+                return {"task_id": task["task_id"], "ok": False, "error": safe_err}
 
         low_balance_serial = False
         if self.billing_mode == "platform":
@@ -534,6 +710,8 @@ class AgentRunner:
 
         pending_revs: list[str] = []
         truncated_rev_ids: list[str] = []
+        failed_rev_ids: list[str] = []
+        protected = self._protected_section_ids
         if self.client is not None and not self.quota_exhausted:
             grouped = orchestrator.issues_by_section(self.pid, review, machine)
             ref_count = len(storage.list_references(self.pid, selected_only=True))
@@ -541,12 +719,13 @@ class AgentRunner:
             all_targets = [
                 s for s in storage.list_sections(self.pid)
                 if s["id"] in grouped and (s.get("content") or "").strip()
+                and s["id"] not in protected
                 and (not scoped_ids or s["id"] in scoped_ids)
             ]
             if scoped_ids and not all_targets:
                 all_targets = [
                     s for s in storage.list_sections(self.pid)
-                    if s["id"] in scoped_ids and (s.get("content") or "").strip()
+                    if s["id"] in scoped_ids and (s.get("content") or "").strip() and s["id"] not in protected
                 ]
                 for s in all_targets:
                     grouped.setdefault(s["id"], [{"type": "润色", "detail": "按审稿结论精修", "fix": "优化表达与论证衔接"}])
@@ -590,9 +769,16 @@ class AgentRunner:
                         revised.append(sec["heading"])
                         await self._agent_event("edit", "done", f"已返修：{sec['heading']}", agent=name)
                     else:
+                        failed_rev_ids.append(sec["id"])
+                        self._has_partial_issue = True
+                        self._partial_messages.append(f"返修「{sec['heading']}」结果过短，已保留原文")
                         await self._agent_event("edit", "error", f"返修结果过短，保留原文：{sec['heading']}", agent=name)
                 except (LLMError, billing.InsufficientCreditsError) as exc:
-                    await self._agent_event("edit", "error", f"{sec['heading']}：{exc}", agent=name)
+                    safe_err = sanitize_error_message(str(exc))
+                    failed_rev_ids.append(sec["id"])
+                    self._has_partial_issue = True
+                    self._partial_messages.append(f"返修「{sec['heading']}」失败：{safe_err}")
+                    await self._agent_event("edit", "error", f"{sec['heading']}：{safe_err}", agent=name)
 
             if targets:
                 low_balance_serial = False
@@ -609,10 +795,10 @@ class AgentRunner:
                         await _revise(s)
                 else:
                     await asyncio.gather(*(_revise(s) for s in targets))
-            pending_revs = list(dict.fromkeys(truncated_rev_ids + pending_revs))
+            pending_revs = list(dict.fromkeys(truncated_rev_ids + failed_rev_ids + pending_revs))
             storage.update_project_meta(self.pid, {"pending_revisions": pending_revs})
 
-        fin = orchestrator.finalize_text(self.pid, auto_fix_terms=True)
+        fin = orchestrator.finalize_text(self.pid, auto_fix_terms=True, exclude_section_ids=protected)
         await self._agent_event(
             "edit", "done",
             f"术语统一 {((fin.get('term_fix') or {}).get('replacements') or 0)} 处；"
@@ -631,19 +817,29 @@ class AgentRunner:
                 abstract_ok = True
                 await self._agent_event("edit", "done", "摘要已生成", agent="摘要编辑")
             except (LLMError, ValueError, billing.InsufficientCreditsError) as exc:
-                await self._agent_event("edit", "error", f"摘要生成失败：{exc}", agent="摘要编辑")
+                safe_err = sanitize_error_message(str(exc))
+                self._has_partial_issue = True
+                self._partial_messages.append(f"摘要生成失败：{safe_err}")
+                await self._agent_event("edit", "error", f"摘要生成失败：{safe_err}", agent="摘要编辑")
         if self.quota_exhausted:
             raise billing.InsufficientCreditsError("平台积分余额已耗尽，已完成返修已保留。请补充额度或开启 BYOK 继续。")
-        storage.update_project_meta(self.pid, {"edited_at": time.time()})
+        self._check_abort()
+        storage.update_project_meta(self.pid, {"edited_at": time.time(), "edit_stale": bool(pending_revs or self._has_partial_issue)})
         secs_now = storage.list_sections(self.pid)
-        has_body = any(consistency.count_chars(s.get("content") or "") >= 30 for s in secs_now)
-        if not abstract_ok and has_body and self.client is None and not pending_revs and not truncated_rev_ids:
+        all_secs_done = bool(secs_now) and all(
+            consistency.count_chars(s.get("content") or "") >= orchestrator.MIN_SECTION_CHARS for s in secs_now
+        )
+        if not abstract_ok and all_secs_done and self.client is None and not pending_revs and not truncated_rev_ids:
             storage.update_project(self.pid, {"status": "ready"})
+        elif not all_secs_done or pending_revs or self._has_partial_issue:
+            if proj.get("status") == "ready":
+                storage.update_project(self.pid, {"status": "written"})
 
         return {
             "revised": revised,
             "pending_revisions": pending_revs,
             "truncated_revisions": truncated_rev_ids,
+            "failed_revisions": failed_rev_ids,
             "abstract": abstract_ok,
             **fin,
         }

@@ -164,7 +164,7 @@ def merge_write_results(
     auth.require_project_access(pid, user)
     _ensure_not_running(pid)
     results = [body.results] if isinstance(body.results, str) else body.results
-    res = orchestrator.merge_results(pid, [str(r) for r in results], body.auto_fix_terms)
+    res = orchestrator.merge_results(pid, [str(r) for r in results], body.auto_fix_terms, check_replay=True)
     storage.log_activity(pid, "write", "external-agent", "merge", f"合并回填 {res['filled']} 个章节")
     return ok(res)
 
@@ -190,7 +190,7 @@ async def stage_submit(
     elif stage == "write":
         body = MergePayload.model_validate(payload)
         results = [body.results] if isinstance(body.results, str) else body.results
-        res = orchestrator.merge_results(pid, [str(r) for r in results], body.auto_fix_terms)
+        res = orchestrator.merge_results(pid, [str(r) for r in results], body.auto_fix_terms, check_replay=True)
     elif stage == "review":
         ReviewReport.model_validate({**payload, "issues": [
             {**i, "severity": i.get("severity") if i.get("severity") in ("error", "warning", "info") else "warning"}
@@ -220,12 +220,14 @@ def quality(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
 @router.post("/api/v1/projects/{pid}/fix-terms")
 def fix_terms(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
     auth.require_project_access(pid, user)
+    _ensure_not_running(pid)
     return ok(consistency.fix_terms(pid))
 
 
 @router.post("/api/v1/projects/{pid}/renumber")
 def renumber(pid: str, user: auth.AuthUser = Depends(auth.get_current_user)):
     auth.require_project_access(pid, user)
+    _ensure_not_running(pid)
     return ok(orchestrator.finalize_text(pid, auto_fix_terms=False))
 
 
@@ -301,6 +303,10 @@ def export(
     if req_tpl and req_tpl not in available:
         raise HTTPException(400, f"排版模板「{req_tpl}」不存在或已被删除，请重新选择")
     effective_tpl_name = req_tpl or str(proj.get("school_template") or "通用")
+    tpl_fallback_warning = ""
+    if not req_tpl and effective_tpl_name not in available:
+        tpl_fallback_warning = f"原默认排版模板「{effective_tpl_name}」已被删除，本次已自动回退为「通用」模板排版"
+        effective_tpl_name = "通用"
     # Only persist project template when user explicitly passes set_default=true
     if req_tpl and payload.get("set_default"):
         storage.update_project(pid, {"school_template": req_tpl})
@@ -320,18 +326,23 @@ def export(
         archived_path = blob_store.target_path("exports", owner, pid, archived_name)
         latest_path = blob_store.target_path("exports", owner, pid, f"{pid}.{ext}")
 
+        missing_figs: list[str] = []
         if fmt == "md":
-            exporter.build_markdown(eff_proj, sections, refs, out_path=archived_path, user_id=owner)
+            exporter.build_markdown(
+                eff_proj, sections, refs, out_path=archived_path, user_id=owner, missing_out=missing_figs
+            )
             _atomic_copy(archived_path, latest_path, export_id[:8])
-            missing_figs: list[str] = list(getattr(exporter, "LAST_MISSING_FIGURES", []))
         elif fmt == "md_zip":
-            exporter.build_markdown_zip(eff_proj, sections, refs, out_path=archived_path, user_id=owner)
+            exporter.build_markdown_zip(
+                eff_proj, sections, refs, out_path=archived_path, user_id=owner, missing_out=missing_figs
+            )
             _atomic_copy(archived_path, latest_path, export_id[:8])
-            missing_figs = list(getattr(exporter, "LAST_MISSING_FIGURES", []))
         elif fmt == "docx":
-            exporter.build_docx(eff_proj, sections, refs, template_name=effective_tpl_name, out_path=archived_path, user_id=owner)
+            exporter.build_docx(
+                eff_proj, sections, refs, template_name=effective_tpl_name,
+                out_path=archived_path, user_id=owner, missing_out=missing_figs,
+            )
             _atomic_copy(archived_path, latest_path, export_id[:8])
-            missing_figs = list(getattr(exporter, "LAST_MISSING_FIGURES", []))
         else:
             raise HTTPException(400, "format 仅支持 docx / md / md_zip")
 
@@ -373,7 +384,9 @@ def export(
         "chars": total_chars,
         "references": len(refs),
         "can_export": bool(chk.get("can_export")),
-        "warnings": [i["detail"] for i in chk.get("issues", []) if i.get("severity") == "error"],
+        "warnings": ([tpl_fallback_warning] if tpl_fallback_warning else []) + [
+            i["detail"] for i in chk.get("issues", []) if i.get("severity") == "error"
+        ],
         "missing_figures": missing_figs,
         "delivery_checklist": chk.get("delivery_checklist") or {},
         "export_history": kept_history,

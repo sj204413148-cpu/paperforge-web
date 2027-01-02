@@ -28,6 +28,7 @@ class AuthUser:
     role: str
     credit_balance: int
     is_active: bool = True
+    token_version: int = 1
 
     def to_public(self) -> dict[str, Any]:
         return {
@@ -57,6 +58,7 @@ def _user_from_row(row: dict[str, Any]) -> AuthUser:
         role=str(row.get("role") or "user"),
         credit_balance=int(row.get("credit_balance") or 0),
         is_active=bool(row.get("is_active", True)),
+        token_version=int(row.get("token_version") or 1),
     )
 
 
@@ -65,6 +67,7 @@ def create_access_token(user: AuthUser) -> str:
     payload = {
         "sub": user.id,
         "role": user.role,
+        "tv": int(user.token_version or 1),
         "typ": "access",
         "iat": now_ts,
         "exp": now_ts + ACCESS_TOKEN_TTL,
@@ -172,7 +175,53 @@ async def get_current_user(request: Request) -> AuthUser:
     user_row = storage.get_user_by_id(str(claims["sub"]))
     if not user_row or not user_row.get("is_active"):
         raise HTTPException(401, "账户不存在或已被禁用")
+    if int(claims.get("tv") or 0) != int(user_row.get("token_version") or 1):
+        raise HTTPException(401, "登录凭证已失效，请重新登录")
     return _user_from_row(user_row)
+
+
+def has_valid_session(request: Request) -> bool:
+    """Lightweight non-throwing session check so /api/v1/meta prevents unauthenticated 401 noise."""
+    if not is_web_mode():
+        return True
+    try:
+        auth_header = request.headers.get("Authorization") or ""
+        token = ""
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+            if token.startswith(PAT_PREFIX):
+                rec = storage.get_api_token_by_hash(sha256_hex(token))
+                if not rec or rec.get("revoked_at") is not None:
+                    return False
+                exp = rec.get("expires_at")
+                if exp is not None and float(exp) < time.time():
+                    return False
+                urow = storage.get_user_by_id(str(rec["user_id"]))
+                return bool(urow and urow.get("is_active"))
+        if not token:
+            token = request.cookies.get(ACCESS_COOKIE) or ""
+        if token:
+            try:
+                data = jwt.decode(token, get_app_secret_key(), algorithms=["HS256"])
+                if data.get("typ") == "access" and data.get("sub"):
+                    urow = storage.get_user_by_id(str(data["sub"]))
+                    if (
+                        urow
+                        and urow.get("is_active")
+                        and int(data.get("tv") or 0) == int(urow.get("token_version") or 1)
+                    ):
+                        return True
+            except Exception:
+                pass
+        raw_rt = request.cookies.get(REFRESH_COOKIE) or ""
+        if raw_rt:
+            rt = storage.get_refresh_token_by_hash(sha256_hex(raw_rt))
+            if rt and rt.get("revoked_at") is None and float(rt.get("expires_at") or 0) >= time.time():
+                urow = storage.get_user_by_id(str(rt["user_id"]))
+                return bool(urow and urow.get("is_active"))
+        return False
+    except Exception:
+        return False
 
 
 async def require_admin(user: AuthUser = Depends(get_current_user)) -> AuthUser:

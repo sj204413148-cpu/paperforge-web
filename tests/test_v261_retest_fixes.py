@@ -59,6 +59,7 @@ const files = [
   'web/js/modules/editor_tools.js',
   'web/js/modules/bindings_editor.js',
   'web/js/modules/dialog.js',
+  'web/js/modules/landing.js',
 ];
 const builtins = new Set(['S','$','$$','esc','U','api','toast','openModal','closeModal','isWeb','window','document','localStorage','console','fetch','FormData','URLSearchParams','EventSource','Event','Promise','Number','String','Boolean','Array','Object','Set','Map','Math','Date','JSON','RegExp','Error','encodeURIComponent','decodeURIComponent','parseInt','parseFloat','isNaN','isFinite','setTimeout','clearTimeout','setInterval','clearInterval','confirm','prompt','alert','navigator','ctx','_ctx','global']);
 const keywords = new Set(['if','for','while','switch','catch','return','typeof','await','async','function','export','import','new']);

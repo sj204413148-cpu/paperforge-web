@@ -147,20 +147,20 @@ def sanitize_filename(name: str, fallback: str = "file") -> str:
 
 def load_config() -> dict[str, Any]:
     cfg: dict[str, Any] = json.loads(json.dumps(DEFAULTS))
-    cfg_path = get_config_path()
-    if cfg_path.exists():
-        try:
-            saved = json.loads(cfg_path.read_text("utf-8"))
-            if isinstance(saved, dict):
-                for k, v in saved.items():
-                    if k == "stage_models" and isinstance(v, dict):
-                        cfg["stage_models"].update({s: str(v.get(s) or "") for s in STAGES})
-                    elif k == "sources_enabled" and isinstance(v, dict):
-                        cfg["sources_enabled"].update({sk: bool(sv) for sk, sv in v.items()})
-                    elif k in DEFAULTS:
-                        cfg[k] = v
-        except Exception:
-            pass
+    saved = _load_file_config_decoded()
+    if saved:
+        for k, v in saved.items():
+            if k == "stage_models" and isinstance(v, dict):
+                cfg["stage_models"].update({s: str(v.get(s) or "") for s in STAGES})
+            elif k == "sources_enabled" and isinstance(v, dict):
+                cfg["sources_enabled"].update({sk: bool(sv) for sk, sv in v.items()})
+            elif k in DEFAULTS:
+                cfg[k] = v
+
+    # Apply in-memory session-only secrets (never written to disk)
+    for sk, sv in _SESSION_SECRETS.items():
+        if sk in DEFAULTS and sv:
+            cfg[sk] = sv
 
     # Strict layer priority: DEFAULTS < config.json < .env < os.environ
     # Within each layer, LLM_* always takes precedence over OPENAI_* aliases.
@@ -200,6 +200,60 @@ def load_config() -> dict[str, Any]:
     return cfg
 
 
+_SESSION_SECRETS: dict[str, str] = {}
+_ENC_PREFIX = "enc:"
+
+
+def _get_local_fernet():
+    from cryptography.fernet import Fernet
+
+    key_file = get_data_dir() / ".local_fernet.key"
+    if key_file.exists():
+        raw = key_file.read_bytes().strip()
+    else:
+        raw = Fernet.generate_key()
+        key_file.parent.mkdir(parents=True, exist_ok=True)
+        key_file.write_bytes(raw)
+        try:
+            os.chmod(key_file, 0o600)
+        except OSError:
+            pass
+    return Fernet(raw)
+
+
+def _encrypt_local_secret(value: str) -> str:
+    if not value:
+        return ""
+    if value.startswith(_ENC_PREFIX):
+        return value
+    return _ENC_PREFIX + _get_local_fernet().encrypt(value.encode("utf-8")).decode("ascii")
+
+
+def _decrypt_local_secret(value: str) -> str:
+    if not value or not value.startswith(_ENC_PREFIX):
+        return value
+    try:
+        return _get_local_fernet().decrypt(value[len(_ENC_PREFIX):].encode("ascii")).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def _load_file_config_decoded() -> dict[str, Any]:
+    cfg_path = get_config_path()
+    if not cfg_path.exists():
+        return {}
+    try:
+        raw = json.loads(cfg_path.read_text("utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        for sk in ("llm_api_key", "semantic_api_key"):
+            if isinstance(raw.get(sk), str) and raw[sk].startswith(_ENC_PREFIX):
+                raw[sk] = _decrypt_local_secret(raw[sk])
+        return raw
+    except Exception:
+        return {}
+
+
 def save_config(patch: dict[str, Any]) -> dict[str, Any]:
     cfg_path = get_config_path()
     current: dict[str, Any] = {}
@@ -209,11 +263,21 @@ def save_config(patch: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             current = {}
 
+    session_only = bool(patch.get("session_only"))
     for k, v in patch.items():
         if k not in DEFAULTS:
             continue
         # Empty api key in patch preserves existing saved key unless explicitly cleared via clear_api_key
-        if k in ("llm_api_key", "semantic_api_key") and (v is None or v == ""):
+        if k in ("llm_api_key", "semantic_api_key"):
+            if v is None or v == "":
+                continue
+            secret_val = str(v).strip()
+            if session_only:
+                _SESSION_SECRETS[k] = secret_val
+                current.pop(k, None)
+            else:
+                _SESSION_SECRETS.pop(k, None)
+                current[k] = _encrypt_local_secret(secret_val)
             continue
         if k == "stage_models" and isinstance(v, dict):
             merged = dict(current.get("stage_models") or {s: "" for s in STAGES})
@@ -236,11 +300,23 @@ def save_config(patch: dict[str, Any]) -> dict[str, Any]:
             current[k] = v
 
     if patch.get("clear_api_key"):
+        _SESSION_SECRETS.pop("llm_api_key", None)
         current["llm_api_key"] = ""
     if patch.get("clear_semantic_key"):
+        _SESSION_SECRETS.pop("semantic_api_key", None)
         current["semantic_api_key"] = ""
 
+    # Upgrade any legacy plaintext key still sitting in config.json on next save
+    for sk in ("llm_api_key", "semantic_api_key"):
+        val = current.get(sk)
+        if isinstance(val, str) and val and not val.startswith(_ENC_PREFIX):
+            current[sk] = _encrypt_local_secret(val)
+
     cfg_path.write_text(json.dumps(current, ensure_ascii=False, indent=2), "utf-8")
+    try:
+        os.chmod(cfg_path, 0o600)
+    except OSError:
+        pass
     return load_config()
 
 

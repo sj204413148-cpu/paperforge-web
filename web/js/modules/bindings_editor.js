@@ -2,9 +2,9 @@
 export function bindEditorAndExportEvents(ctx) {
   const {
     S, $, $$, esc, U, api, toast, openModal, closeModal, isWeb,
-    uiConfirm, uiPrompt,
+    uiConfirm, uiPrompt, uiChoice,
     countChars, recommendedWordsFor, loadProjects, loadProject, refreshSilent, refreshMe,
-    loadQuality, loadActivities, startRun,
+    loadQuality, loadActivities, startRun, collectEditorDraft,
     renderReferences, renderSearchResults, refreshEditorPreview, renderExportChecklistAndHistory,
     openModeB, submitModeB, openCreditsModal, loadAdminRedeemCodes, copyText,
   } = ctx;
@@ -44,7 +44,8 @@ export function bindEditorAndExportEvents(ctx) {
         closeModal('modalPaste');
         await refreshSilent(S.project.id);
         const absTip = res.with_abstract ? `，含摘要 ${res.with_abstract} 篇` : '';
-        toast(`已识别 ${res.format}：解析 ${res.parsed} 条，新增 ${res.added} 篇${absTip}`);
+        const ignTip = res.ignored_lines ? `（已自动忽略 ${res.ignored_lines} 条无效格式行）` : '';
+        toast(`已识别 ${res.format}：解析 ${res.parsed} 条，新增 ${res.added} 篇${absTip}${ignTip}`);
       } catch (err) {
         toast(err.message, true);
       } finally {
@@ -78,7 +79,8 @@ export function bindEditorAndExportEvents(ctx) {
         await refreshSilent(S.project.id);
         const fmt = res.format ? `【${res.format}】` : '';
         const absTip = res.with_abstract ? `，含摘要 ${res.with_abstract} 篇` : '';
-        toast(`${fmt}解析 ${res.parsed} 条，新增入库 ${res.added} 篇${absTip}`);
+        const ignTip = res.ignored_lines ? `（已自动忽略 ${res.ignored_lines} 条无效格式行）` : '';
+        toast(`${fmt}解析 ${res.parsed} 条，新增入库 ${res.added} 篇${absTip}${ignTip}`);
       } catch (e) { toast(e.message, true); }
     });
     $('#btnToggleManualRef').addEventListener('click', () => $('#manualRefForm').classList.toggle('hidden'));
@@ -145,14 +147,27 @@ export function bindEditorAndExportEvents(ctx) {
       only_empty: false, group_size: Number($('#wGroupSize').value) || 2,
     }));
     $('#btnModeBWrite').addEventListener('click', () => openModeB('write'));
-    const saveDraftDebounced = (U.debounce ? U.debounce : (fn) => fn)((sid, val, baseContent) => {
-      if (sid && U.saveDraft) U.saveDraft(sid, val, baseContent);
+    const saveDraftDebounced = (U.debounce ? U.debounce : (fn) => fn)((sid, draftObj, baseObj) => {
+      if (sid && U.saveDraft) U.saveDraft(sid, draftObj, baseObj);
     }, 350);
+    const getSecBase = (sid) => {
+      const s = S.sections.find((x) => x.id === sid);
+      return s ? {
+        content: s.content || '',
+        heading: s.heading || '',
+        target_words: Number(s.target_words) || 600,
+        intent: s.intent || '',
+      } : { content: '', heading: '', target_words: 600, intent: '' };
+    };
     const markSecDirty = () => {
+      S.secEditSeq = (S.secEditSeq || 0) + 1;
       S.secDirty = true;
       $('#seUnsavedBadge')?.classList.remove('hidden');
       const hint = $('#seDraftHint');
       if (hint) hint.textContent = '有未保存修改（已自动暂存本地草稿）';
+      if (S.selectedSecId) {
+        saveDraftDebounced(S.selectedSecId, collectEditorDraft(), getSecBase(S.selectedSecId));
+      }
     };
     ['#seHeading', '#seTargetWords', '#seIntent'].forEach((sel) => {
       $(sel)?.addEventListener('input', () => {
@@ -164,33 +179,56 @@ export function bindEditorAndExportEvents(ctx) {
       const val = $('#seContent').value;
       $('#seCharCount').textContent = `${countChars(val)} 字`;
       markSecDirty();
-      const curSec = S.sections.find((s) => s.id === S.selectedSecId);
-      saveDraftDebounced(S.selectedSecId, val, curSec ? (curSec.content || '') : '');
       refreshEditorPreview();
       if ($('#seAutoSave')?.checked) autoSaveSectionDebounced();
     });
     const saveCurrentSection = async (silent = false) => {
       if (!S.selectedSecId) return false;
       const savingSid = S.selectedSecId;
-      saveDraftDebounced.cancel?.();
+      const reqSeq = S.secEditSeq || 0;
+      const sent = collectEditorDraft();
       autoSaveSectionDebounced.cancel?.();
       try {
         await api(`/api/v1/sections/${savingSid}`, {
           method: 'PATCH',
           body: {
-            heading: $('#seHeading').value.trim(),
-            target_words: Number($('#seTargetWords').value) || 600,
-            intent: $('#seIntent').value.trim(),
-            content: $('#seContent').value,
+            heading: sent.heading.trim(),
+            target_words: Number(sent.target_words) || 600,
+            intent: sent.intent.trim(),
+            content: sent.content,
           },
         });
-        saveDraftDebounced.cancel?.();
-        U.clearDraft?.(savingSid);
-        S.secDirty = false;
-        $('#seUnsavedBadge')?.classList.add('hidden');
-        const hint = $('#seDraftHint');
-        if (hint) hint.textContent = silent ? '已自动保存' : '已保存';
-        await refreshSilent(S.project.id);
+        // Update local section record in-place WITHOUT clobbering newer in-flight editor text (UX-01)
+        const secIdx = S.sections.findIndex((s) => s.id === savingSid);
+        if (secIdx >= 0) {
+          S.sections[secIdx] = {
+            ...S.sections[secIdx],
+            heading: sent.heading.trim(),
+            target_words: Number(sent.target_words) || 600,
+            intent: sent.intent.trim(),
+            content: sent.content,
+          };
+          const navBtn = document.querySelector(`.sec-nav-item[data-sid="${savingSid}"] .muted`);
+          if (navBtn) navBtn.textContent = `${countChars(sent.content)}/${Number(sent.target_words) || 600}`;
+        }
+        const stillCurrent = S.selectedSecId === savingSid;
+        const noNewEdits = (S.secEditSeq || 0) === reqSeq;
+        if (stillCurrent && noNewEdits) {
+          saveDraftDebounced.cancel?.();
+          U.clearDraft?.(savingSid);
+          S.secDirty = false;
+          $('#seUnsavedBadge')?.classList.add('hidden');
+          const hint = $('#seDraftHint');
+          if (hint) hint.textContent = silent ? '已自动保存' : '已保存';
+        } else if (stillCurrent) {
+          // Newer keystrokes arrived while PATCH was in flight — keep them & schedule follow-up save!
+          if (U.saveDraft) U.saveDraft(savingSid, collectEditorDraft(), sent);
+          S.secDirty = true;
+          $('#seUnsavedBadge')?.classList.remove('hidden');
+          const hint = $('#seDraftHint');
+          if (hint) hint.textContent = '有更新的未保存修改（已暂存本地草稿）';
+          if ($('#seAutoSave')?.checked) autoSaveSectionDebounced();
+        }
         if (!silent) toast('章节已保存（已自动保留历史快照）');
         return true;
       } catch (e) {

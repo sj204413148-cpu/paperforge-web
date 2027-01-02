@@ -13,15 +13,15 @@ def clean_whitespace(text: str) -> str:
 
 
 def scrub_pii(text: str) -> str:
-    """Mask personal identifiers before sending user materials to external LLMs."""
+    """Mask personal identifiers before sending user materials/prose to external LLMs."""
     t = str(text or "")
-    # Chinese mobile numbers
-    t = re.sub(r"(?<!\d)1[3-9]\d{9}(?!\d)", "[电话]", t)
+    # Chinese mobile numbers (plain or grouped like 138-0000-0000 / 138 0000 0000)
+    t = re.sub(r"(?<!\d)1[3-9]\d[\s\-]?\d{4}[\s\-]?\d{4}(?!\d)", "[电话]", t)
     # 18-char Chinese ID numbers
     t = re.sub(r"(?<!\d)\d{17}[\dXx](?!\d)", "[证件号]", t)
-    # Labeled student/employee IDs (avoid masking 13-digit ISBNs or millisecond timestamps)
+    # Labeled student/employee IDs across colon, pipe-table cell, or whitespace (preserve 13-digit ISBNs)
     t = re.sub(
-        r"((?:学\s*号|工\s*号|考\s*号|准考证号|学生编号)\s*[:：]?\s*)\d{6,16}",
+        r"((?:学\s*号|工\s*号|考\s*号|准考证号|学生编号)\s*(?:[:：|]+|\s)\s*)[A-Za-z0-9]{6,18}",
         r"\1[学号]",
         t,
     )
@@ -33,6 +33,18 @@ def scrub_pii(text: str) -> str:
         "",
         t,
         flags=re.I,
+    )
+    # Pipe-separated DOCX table cells (e.g. "姓名 | 模拟姓名乙 | 指导教师 | 模拟导师乙")
+    t = re.sub(
+        r"((?:学生)?姓\s*名|指导教师(?:姓名)?|导\s*师|联系人)\s*\|\s*[^|\n]{1,24}",
+        r"\1 | [已脱敏]",
+        t,
+    )
+    # Inline labeled personal identifiers inside prose (e.g. "我的姓名：陈小明", "访谈信息：姓名：QA同行名")
+    t = re.sub(
+        r"((?:学生)?姓\s*名|指导教师(?:姓名)?|导\s*师|联系人)\s*[:：]\s*[^\s|，,。；;：:]{2,24}",
+        r"\1：[已脱敏]",
+        t,
     )
     return clean_whitespace(t)
 
