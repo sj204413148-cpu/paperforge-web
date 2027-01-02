@@ -23,6 +23,7 @@ from .config import (
     get_redis_url,
     is_web_mode,
     llm_ready,
+    normalize_api_format,
 )
 from .event_bus import event_bus
 from .llm import AsyncLLMClient, LLMError, LLMResult, sanitize_error_message
@@ -170,6 +171,7 @@ async def start_job(
             "billing_mode": billing_mode,
             "base_url": str(cfg.get("llm_base_url") or "").strip().rstrip("/"),
             "llm_model": str(cfg.get("llm_model") or "").strip(),
+            "api_format": normalize_api_format(cfg.get("llm_api_format")),
             "key_fp": crypto.sha256_hex(raw_key)[:16] if raw_key else "",
         }
         job_opts = {**(options or {}), "_auth_snapshot": auth_snap}
@@ -274,7 +276,10 @@ async def execute_job(job_id: str, *, worker_id: str = "") -> None:
                 cur_key = str(cfg.get("llm_api_key") or "").strip()
                 cur_fp = crypto.sha256_hex(cur_key)[:16] if cur_key else ""
                 cur_url = str(cfg.get("llm_base_url") or "").strip().rstrip("/")
-                if not llm_ready(cfg) or cur_fp != auth_snap.get("key_fp") or cur_url != auth_snap.get("base_url"):
+                cur_fmt = normalize_api_format(cfg.get("llm_api_format"))
+                snap_fmt = auth_snap.get("api_format")
+                fmt_changed = bool(snap_fmt and cur_fmt != snap_fmt)
+                if not llm_ready(cfg) or cur_fp != auth_snap.get("key_fp") or cur_url != auth_snap.get("base_url") or fmt_changed:
                     raise RuntimeError("任务排队期间 BYOK 模型配置或密钥已变更，已暂停执行，请重新确认后发起。")
             elif locked_mode == "platform":
                 billing.check_sufficient_credits(user_id)

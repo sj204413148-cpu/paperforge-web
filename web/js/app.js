@@ -329,7 +329,8 @@ import { createLandingModule } from './modules/landing.js?v=2.6.3';
 
   function getLlmConfigSig(cfg) {
     if (!cfg) return '';
-    return `${cfg.effective_mode || ''}|${cfg.llm_base_url || ''}|${cfg.llm_model || ''}|${cfg.has_api_key ? '1' : '0'}`;
+    const fmt = cfg.llm_api_format || cfg.api_format || 'auto';
+    return `${cfg.effective_mode || ''}|${cfg.llm_base_url || ''}|${cfg.llm_model || ''}|${fmt}|${cfg.has_api_key ? '1' : '0'}`;
   }
 
   function recommendedWordsFor(docType, degree) {

@@ -17,6 +17,19 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 WEB_DIR = BASE_DIR / "web"
 
 STAGES = ("plan", "literature", "write", "review", "edit")
+API_FORMATS = ("auto", "responses", "chat_completions")
+
+
+def normalize_api_format(val: Any) -> str:
+    """Normalize configured LLM wire protocol to auto | responses | chat_completions."""
+    raw = str(val or "").strip().lower().rstrip("/")
+    if not raw or raw == "auto":
+        return "auto"
+    if raw in ("responses", "response", "/responses", "/v1/responses"):
+        return "responses"
+    if raw in ("chat_completions", "chat", "chat/completions", "/chat/completions", "/v1/chat/completions"):
+        return "chat_completions"
+    return "auto"
 
 DEFAULT_MODEL_PRICING: dict[str, dict[str, float]] = {
     "default": {"input": 1.0, "output": 2.0},
@@ -28,6 +41,7 @@ DEFAULTS: dict[str, Any] = {
     "llm_base_url": "",
     "llm_api_key": "",
     "llm_model": "deepseek-chat",
+    "llm_api_format": "auto",
     "llm_timeout": 120,
     "llm_max_concurrency": 3,
     "stage_models": {s: "" for s in STAGES},
@@ -171,6 +185,8 @@ def load_config() -> dict[str, Any]:
         ("OPENAI_API_KEY", "llm_api_key"),
         ("LLM_API_KEY", "llm_api_key"),
         ("LLM_MODEL", "llm_model"),
+        ("OPENAI_API_FORMAT", "llm_api_format"),
+        ("LLM_API_FORMAT", "llm_api_format"),
         ("OPENALEX_MAILTO", "openalex_mailto"),
         ("CROSSREF_MAILTO", "crossref_mailto"),
         ("SEMANTIC_API_KEY", "semantic_api_key"),
@@ -180,6 +196,7 @@ def load_config() -> dict[str, Any]:
             v = source_map.get(env_key)
             if v is not None and v != "":
                 cfg[cfg_key] = v
+    cfg["llm_api_format"] = normalize_api_format(cfg.get("llm_api_format"))
 
     for int_env, cfg_key, lo, hi in (
         ("LLM_TIMEOUT", "llm_timeout", 10, 600),
@@ -296,6 +313,8 @@ def save_config(patch: dict[str, Any]) -> dict[str, Any]:
             current[k] = max(10, min(600, int(v)))
         elif k == "llm_max_concurrency":
             current[k] = max(1, min(10, int(v)))
+        elif k == "llm_api_format":
+            current[k] = normalize_api_format(v)
         else:
             current[k] = v
 
@@ -493,6 +512,7 @@ def get_platform_llm_config() -> dict[str, Any]:
         "llm_base_url": str(cfg.get("llm_base_url") or "").strip(),
         "llm_api_key": str(cfg.get("llm_api_key") or "").strip(),
         "llm_model": str(cfg.get("llm_model") or "deepseek-chat").strip(),
+        "llm_api_format": normalize_api_format(cfg.get("llm_api_format")),
         "llm_timeout": int(cfg.get("llm_timeout") or 120),
         "llm_max_concurrency": int(cfg.get("llm_max_concurrency") or 3),
         "stage_models": dict(cfg.get("stage_models") or {s: "" for s in STAGES}),

@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import and_, delete, func, insert, select, update
 
+from .config import normalize_api_format
 from .db_schema import (
     api_tokens,
     credit_ledger,
@@ -292,6 +293,7 @@ def get_user_llm_config(user_id: str) -> dict[str, Any] | None:
         return None
     d = dict(r._mapping)
     d["use_byok"] = bool(d["use_byok"])
+    d["api_format"] = normalize_api_format(d.get("api_format"))
     d["stage_models"] = _loads(d.get("stage_models"), {})
     return d
 
@@ -303,6 +305,7 @@ def upsert_user_llm_config(
     base_url: str,
     api_key_encrypted: str,
     llm_model: str,
+    api_format: str = "auto",
     stage_models: dict[str, str],
 ) -> dict[str, Any]:
     ts = now()
@@ -311,6 +314,7 @@ def upsert_user_llm_config(
         "base_url": base_url.strip(),
         "api_key_encrypted": api_key_encrypted,
         "llm_model": llm_model.strip(),
+        "api_format": normalize_api_format(api_format),
         "stage_models": json.dumps(stage_models or {}, ensure_ascii=False),
         "updated_at": ts,
     }

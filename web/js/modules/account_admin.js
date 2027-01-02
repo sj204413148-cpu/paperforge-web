@@ -6,17 +6,25 @@ export function createAccountAdminModule(ctx) {
   } = ctx;
 
   const PROVIDER_PRESETS = {
-    deepseek: { label: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-    qwen: { label: '通义千问', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-    siliconflow: { label: '硅基流动', url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
-    moonshot: { label: 'Moonshot', url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
-    openai: { label: 'OpenAI', url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-    ollama: { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b' },
+    deepseek: { label: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', format: 'auto' },
+    qwen: { label: '通义千问', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', format: 'auto' },
+    siliconflow: { label: '硅基流动', url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', format: 'auto' },
+    moonshot: { label: 'Moonshot', url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', format: 'auto' },
+    openai: { label: 'OpenAI', url: 'https://api.openai.com/v1', model: 'gpt-4.1', format: 'responses' },
+    ollama: { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b', format: 'auto' },
   };
   let _providerBound = false;
 
+  function normalizeUiApiFormat(val) {
+    const s = String(val || '').trim().toLowerCase();
+    if (s === 'responses' || s === 'chat_completions') return s;
+    return 'auto';
+  }
+
   function detectProvider(baseUrl) {
-    const clean = String(baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+    const clean = String(baseUrl || '').trim().replace(/\/+$/, '').toLowerCase()
+      .replace(/\/responses$/, '')
+      .replace(/\/chat\/completions$/, '');
     if (!clean) return 'deepseek';
     for (const [key, p] of Object.entries(PROVIDER_PRESETS)) {
       if (clean === p.url.replace(/\/+$/, '').toLowerCase()) return key;
@@ -78,10 +86,18 @@ export function createAccountAdminModule(ctx) {
         const preset = PROVIDER_PRESETS[key];
         if (!preset) return;
         $('#cfgBaseUrl').value = preset.url;
+        if ($('#cfgApiFormat')) $('#cfgApiFormat').value = preset.format || 'auto';
         const curModel = ($('#cfgModel').value || '').trim();
         if (!curModel || presetModels.has(curModel)) $('#cfgModel').value = preset.model;
         syncSettingsStatusBanner(!!(S.config?.has_api_key || S.llmConfig?.has_api_key), false);
       });
+    });
+    $('#cfgApiFormat')?.addEventListener('change', () => {
+      const testBtn = $('#btnTestLlm');
+      testBtn?.classList.remove('is-verified');
+      if (testBtn && !testBtn.disabled) testBtn.textContent = '测试连接';
+      if ($('#llmTestResult')) $('#llmTestResult').textContent = '';
+      syncSettingsStatusBanner(!!(S.config?.has_api_key || S.llmConfig?.has_api_key), false);
     });
     $('#cfgSessionOnly')?.addEventListener('change', () => {
       syncSettingsStatusBanner(!!S.config?.has_api_key, false);
@@ -125,6 +141,8 @@ export function createAccountAdminModule(ctx) {
       $('#cfgApiKey').placeholder = c.has_api_key ? '已加密保存（留空保留）' : 'sk-...';
       $('#cfgClearKey').checked = false;
       $('#cfgModel').value = c.llm_model || 'deepseek-chat';
+      const fmtVal = normalizeUiApiFormat(c.api_format || c.llm_api_format);
+      if ($('#cfgApiFormat')) $('#cfgApiFormat').value = fmtVal;
       const sm = c.stage_models || {};
       $('#cfgMPlan').value = sm.plan || '';
       $('#cfgMLit').value = sm.literature || '';
@@ -135,7 +153,7 @@ export function createAccountAdminModule(ctx) {
       setActiveProviderChip(pk);
       const hasStageOverride = Object.values(sm).some((v) => String(v || '').trim().length > 0);
       if ($('#cfgAdvancedFold')) $('#cfgAdvancedFold').open = (pk === 'custom' || hasStageOverride);
-      const curSig = `byok|${(c.base_url || '').trim()}|${(c.llm_model || 'deepseek-chat').trim()}|${c.has_api_key ? '1' : '0'}`;
+      const curSig = `byok|${(c.base_url || '').trim()}|${(c.llm_model || 'deepseek-chat').trim()}|${fmtVal}|${c.has_api_key ? '1' : '0'}`;
       syncSettingsStatusBanner(!!c.has_api_key, !!(S.llmVerifiedSig && S.llmVerifiedSig === curSig));
       openModal('modalSettings');
       return;
@@ -148,6 +166,8 @@ export function createAccountAdminModule(ctx) {
     $('#cfgApiKey').placeholder = c.has_api_key ? '已保存密钥（留空保留）' : 'sk-...';
     $('#cfgClearKey').checked = false;
     $('#cfgModel').value = c.llm_model || 'deepseek-chat';
+    const fmtVal = normalizeUiApiFormat(c.llm_api_format);
+    if ($('#cfgApiFormat')) $('#cfgApiFormat').value = fmtVal;
     $('#cfgTimeout').value = c.llm_timeout || 120;
     $('#cfgConcurrency').value = c.llm_max_concurrency || 3;
     const sm = c.stage_models || {};
@@ -160,7 +180,7 @@ export function createAccountAdminModule(ctx) {
     setActiveProviderChip(pk);
     const hasStageOverride = Object.values(sm).some((v) => String(v || '').trim().length > 0);
     if ($('#cfgAdvancedFold')) $('#cfgAdvancedFold').open = (pk === 'custom' || hasStageOverride);
-    const curSig = `${c.effective_mode || 'local'}|${(c.llm_base_url || '').trim()}|${(c.llm_model || 'deepseek-chat').trim()}|${c.has_api_key ? '1' : '0'}`;
+    const curSig = `${c.effective_mode || 'local'}|${(c.llm_base_url || '').trim()}|${(c.llm_model || 'deepseek-chat').trim()}|${fmtVal}|${c.has_api_key ? '1' : '0'}`;
     syncSettingsStatusBanner(!!c.has_api_key, !!(S.llmVerifiedSig && S.llmVerifiedSig === curSig));
     $('#cfgOaMail').value = c.openalex_mailto || '';
     $('#cfgCrMail').value = c.crossref_mailto || '';
@@ -192,19 +212,22 @@ export function createAccountAdminModule(ctx) {
           base_url: $('#cfgBaseUrl').value.trim(),
           api_key: $('#cfgApiKey').value.trim(),
           llm_model: $('#cfgModel').value.trim() || 'deepseek-chat',
+          api_format: normalizeUiApiFormat($('#cfgApiFormat')?.value),
         },
       });
       const feeNote = (isWeb() && res.credits_charged > 0)
         ? ` · 消耗 ${res.credits_charged} 积分（剩余 ${res.credit_balance ?? S.user?.credit_balance ?? 0}）`
         : '';
-      if (out) out.textContent = `✓ 连通正常（${res.model} · ${res.latency_ms}ms${feeNote}）`;
+      const fmtLabel = res.api_format === 'responses' ? 'Responses · ' : (res.api_format === 'chat_completions' ? 'Chat · ' : '');
+      if (out) out.textContent = `✓ 连通正常（${fmtLabel}${res.model} · ${res.latency_ms}ms${feeNote}）`;
       if (btn) {
         btn.classList.add('is-verified');
         btn.textContent = '✓ 已连接';
       }
       const effMode = isWeb() ? ($('#cfgUseByok').checked ? 'byok' : 'platform') : (S.config?.effective_mode || 'local');
       const hasKey = !!($('#cfgApiKey').value.trim() || S.config?.has_api_key || S.llmConfig?.has_api_key);
-      S.llmVerifiedSig = `${effMode}|${$('#cfgBaseUrl').value.trim()}|${$('#cfgModel').value.trim() || 'deepseek-chat'}|${hasKey ? '1' : '0'}`;
+      const effFmt = normalizeUiApiFormat($('#cfgApiFormat')?.value);
+      S.llmVerifiedSig = `${effMode}|${$('#cfgBaseUrl').value.trim()}|${$('#cfgModel').value.trim() || 'deepseek-chat'}|${effFmt}|${hasKey ? '1' : '0'}`;
       syncSettingsStatusBanner(hasKey, true);
       if (isWeb()) await refreshMe().catch(() => {});
       loadConfig().catch(() => {});
@@ -243,6 +266,7 @@ export function createAccountAdminModule(ctx) {
           api_key: $('#cfgApiKey').value.trim(),
           clear_api_key: $('#cfgClearKey').checked,
           llm_model: $('#cfgModel').value.trim() || 'deepseek-chat',
+          api_format: normalizeUiApiFormat($('#cfgApiFormat')?.value),
           stage_models: stageModels,
         };
         await api('/api/v1/me/llm-config', { method: 'PUT', body });
@@ -256,6 +280,7 @@ export function createAccountAdminModule(ctx) {
       const patch = {
         llm_base_url: $('#cfgBaseUrl').value.trim(),
         llm_model: $('#cfgModel').value.trim() || 'deepseek-chat',
+        llm_api_format: normalizeUiApiFormat($('#cfgApiFormat')?.value),
         llm_timeout: Number($('#cfgTimeout').value) || 120,
         llm_max_concurrency: Number($('#cfgConcurrency').value) || 3,
         stage_models: stageModels,

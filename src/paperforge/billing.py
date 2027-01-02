@@ -17,6 +17,7 @@ from .config import (
     is_web_mode,
     llm_ready,
     load_config,
+    normalize_api_format,
     smtp_ready,
 )
 from .crypto import decrypt_secret, validate_external_base_url
@@ -94,6 +95,7 @@ def resolve_effective_llm_config(user_id: str) -> tuple[dict[str, Any], str]:
                 "llm_base_url": safe_url,
                 "llm_api_key": api_key,
                 "llm_model": str(user_cfg.get("llm_model") or "deepseek-chat").strip(),
+                "llm_api_format": normalize_api_format(user_cfg.get("api_format")),
                 "llm_timeout": platform["llm_timeout"],
                 "llm_max_concurrency": platform["llm_max_concurrency"],
                 "stage_models": {s: str(stage_models_raw.get(s) or "").strip() for s in STAGES},
@@ -112,6 +114,8 @@ def masked_user_llm_config(user_id: str) -> dict[str, Any]:
     has_key = bool(row and row.get("api_key_encrypted"))
     base_url = str((row or {}).get("base_url") or "")
     llm_model = str((row or {}).get("llm_model") or platform["llm_model"] or "deepseek-chat")
+    api_format = normalize_api_format((row or {}).get("api_format"))
+    platform_api_format = normalize_api_format(platform.get("llm_api_format"))
     stage_raw = (row or {}).get("stage_models") or {}
     stage_models = {s: str(stage_raw.get(s) or "") for s in STAGES}
     effective_mode = "byok" if (use_byok and base_url and has_key) else "platform"
@@ -120,6 +124,9 @@ def masked_user_llm_config(user_id: str) -> dict[str, Any]:
         "base_url": base_url,
         "has_api_key": has_key,
         "llm_model": llm_model,
+        "api_format": api_format,
+        "llm_api_format": api_format if effective_mode == "byok" else platform_api_format,
+        "platform_api_format": platform_api_format,
         "stage_models": stage_models,
         "effective_mode": effective_mode,
         "platform_llm_ready": platform_ready,

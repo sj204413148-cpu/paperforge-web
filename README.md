@@ -69,9 +69,11 @@ py -3.12 -m venv .venv
 方式二：复制 `.env.example` 为 `.env` 并填写：
 
 ```ini
-LLM_BASE_URL=https://api.deepseek.com/v1
+LLM_BASE_URL=https://api.openai.com/v1
 LLM_API_KEY=sk-your-key
-LLM_MODEL=deepseek-chat
+LLM_MODEL=gpt-4.1
+# 可选：auto（默认，优先 Responses /v1/responses，兼容 Chat Completions）| responses | chat_completions
+LLM_API_FORMAT=auto
 LLM_TIMEOUT=120
 LLM_MAX_CONCURRENCY=3
 

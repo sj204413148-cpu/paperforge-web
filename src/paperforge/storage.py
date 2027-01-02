@@ -136,6 +136,10 @@ def _auto_upgrade_legacy_sqlite(eng: Engine) -> None:
             alter_stmts.append("ALTER TABLE jobs ADD COLUMN worker_id TEXT NOT NULL DEFAULT ''")
         if "heartbeat_at" not in cols:
             alter_stmts.append("ALTER TABLE jobs ADD COLUMN heartbeat_at REAL")
+    if "user_llm_configs" in existing_tables:
+        cols = {c["name"] for c in insp.get_columns("user_llm_configs")}
+        if "api_format" not in cols:
+            alter_stmts.append("ALTER TABLE user_llm_configs ADD COLUMN api_format TEXT NOT NULL DEFAULT 'auto'")
     if alter_stmts:
         with eng.begin() as conn:
             for stmt in alter_stmts:

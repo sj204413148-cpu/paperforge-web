@@ -43,6 +43,8 @@ def isolated_env(tmp_path, monkeypatch):
         "LLM_API_KEY",
         "OPENAI_API_KEY",
         "LLM_MODEL",
+        "LLM_API_FORMAT",
+        "OPENAI_API_FORMAT",
         "OPENALEX_MAILTO",
         "CROSSREF_MAILTO",
         "SEMANTIC_API_KEY",

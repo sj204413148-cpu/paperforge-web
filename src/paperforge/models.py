@@ -203,6 +203,7 @@ class LLMTestPayload(BaseModel):
     base_url: str = Field(default="", max_length=300)
     api_key: str = Field(default="", max_length=300)
     llm_model: str = Field(default="deepseek-chat", max_length=120)
+    api_format: str = Field(default="auto", max_length=32)
 
 
 class RegisterPayload(BaseModel):
@@ -223,6 +224,7 @@ class UserLLMConfigPayload(BaseModel):
     api_key: str = Field(default="", max_length=300)
     clear_api_key: bool = Field(default=False)
     llm_model: str = Field(default="deepseek-chat", max_length=120)
+    api_format: str = Field(default="auto", max_length=32)
     stage_models: dict[str, str] = Field(default_factory=dict)
 
 

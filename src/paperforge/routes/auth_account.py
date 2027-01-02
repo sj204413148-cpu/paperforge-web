@@ -22,6 +22,7 @@ from ..config import (
     is_web_mode,
     llm_ready,
     masked_config,
+    normalize_api_format,
     save_config,
 )
 from ..models import (
@@ -247,6 +248,7 @@ async def test_my_llm(
                 "llm_base_url": safe_url,
                 "llm_api_key": raw_key,
                 "llm_model": (body.llm_model or str(existing.get("llm_model") or "deepseek-chat")).strip(),
+                "llm_api_format": normalize_api_format(body.api_format or existing.get("api_format")),
                 "llm_timeout": 20,
                 "llm_max_concurrency": 1,
                 "stage_models": {},
@@ -271,6 +273,7 @@ async def test_my_llm(
             "llm_base_url": base_url,
             "llm_api_key": api_key,
             "llm_model": (body.llm_model or str(saved.get("llm_model") or "deepseek-chat")).strip(),
+            "llm_api_format": normalize_api_format(body.api_format or saved.get("llm_api_format")),
             "llm_timeout": 20,
             "llm_max_concurrency": 1,
             "stage_models": {},
@@ -325,6 +328,7 @@ def put_my_llm_config(
             "llm_api_key": body.api_key,
             "clear_api_key": body.clear_api_key,
             "llm_model": body.llm_model,
+            "llm_api_format": normalize_api_format(body.api_format),
             "stage_models": body.stage_models,
         })
         return ok(masked_config())
@@ -352,6 +356,7 @@ def put_my_llm_config(
         base_url=base_url,
         api_key_encrypted=enc_key,
         llm_model=body.llm_model.strip() or "deepseek-chat",
+        api_format=normalize_api_format(body.api_format),
         stage_models=stage_models,
     )
     return ok(billing.masked_user_llm_config(user.id))
