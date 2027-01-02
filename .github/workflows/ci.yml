@@ -31,6 +31,23 @@ jobs:
       - name: Run Ruff lint checks
         run: ruff check src tests
 
+      - name: Verify version synchronization across codebase & docs
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          from paperforge import __version__ as v
+          pp = re.search(r'^version\s*=\s*"([^"]+)"', Path("pyproject.toml").read_text("utf-8"), re.M).group(1)
+          html_vs = set(re.findall(r"\?v=([0-9]+\.[0-9]+\.[0-9]+)", Path("web/index.html").read_text("utf-8")))
+          js_vs = set(re.findall(r"\?v=([0-9]+\.[0-9]+\.[0-9]+)", Path("web/js/app.js").read_text("utf-8")))
+          assert pp == v, f"pyproject={pp} != __version__={v}"
+          assert html_vs == {v}, f"index.html ?v={html_vs} != {v}"
+          assert js_vs == {v}, f"app.js ?v={js_vs} != {v}"
+          assert f"v{v}" in Path("README.md").read_text("utf-8"), f"README.md missing v{v}"
+          assert f"v{v}" in Path("deploy/DEPLOY.md").read_text("utf-8"), f"deploy/DEPLOY.md missing v{v}"
+          print(f"All versions synchronized: {v}")
+          PY
+
       - name: Verify Alembic migrations from scratch (SQLite)
         env:
           DATABASE_URL: sqlite:////tmp/ci_alembic_check.db
@@ -67,9 +84,19 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
     env:
       DEPLOY_MODE: web
       DATABASE_URL: postgresql+psycopg://paperforge_ci:paperforge_ci_password@127.0.0.1:5432/paperforge_ci
+      REDIS_URL: redis://127.0.0.1:6379/0
       APP_SECRET_KEY: ci-test-app-secret-key-please-ignore-0123456789
       KEY_ENCRYPTION_SECRET: ci-test-encryption-key-please-ignore-0123456789
     steps:
@@ -91,15 +118,17 @@ jobs:
           python -c "from paperforge.config import validate_startup_config; validate_startup_config(); print('Startup config OK')"
           alembic upgrade head
 
-      - name: Run PostgreSQL atomic redemption & isolation checks
+      - name: Run PostgreSQL atomic redemption, isolation & Redis/ARQ smoke checks
         env:
           PAPERFORGE_TEST_KEEP_DATABASE_URL: "1"
         run: |
           python -c "from paperforge import storage; storage.reset_engine(); d = storage.get_engine().dialect.name; print('Active dialect:', d); assert d == 'postgresql', f'Expected postgresql, got {d}'"
           pytest -v tests/test_web_auth_isolation.py
           python - <<'PY'
-          import threading
-          from paperforge import storage
+          import asyncio, threading, time
+          import redis
+          from arq.connections import create_pool
+          from paperforge import ratelimit, storage, worker
           storage.reset_engine()
           storage.init_db()
           u = storage.create_user("pg_race@example.com", "pg_racer", "hash_dummy", role="user", initial_credits=120)
@@ -119,5 +148,81 @@ jobs:
           bal = int(storage.get_user_by_id(u["id"])["credit_balance"])
           ledger_sum = sum(int(r["delta"]) for r in storage.list_credit_ledger(u["id"], limit=20))
           assert bal == 360 and ledger_sum == 360, f"PG mismatch: bal={bal}, ledger={ledger_sum}"
-          print("PostgreSQL concurrent atomic redeem verified:", bal)
+          # Verify Redis sliding-window rate limiter & ARQ queue pool
+          ratelimit.check_rate_limit("ci_rl_smoke", 2, 60)
+          ratelimit.check_rate_limit("ci_rl_smoke", 2, 60)
+          r = redis.from_url("redis://127.0.0.1:6379/0")
+          r.set(worker.WORKER_HEARTBEAT_KEY, str(time.time()), ex=60)
+          assert worker.check_worker_health()["ok"] is True
+          async def check_arq():
+              pool = await create_pool(worker.WorkerSettings.redis_settings)
+              await pool.close()
+          asyncio.run(check_arq())
+          print("PostgreSQL + Redis/ARQ smoke checks verified:", bal)
+          PY
+
+  frontend-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install app & Playwright Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Run Playwright browser smoke test
+        env:
+          DEPLOY_MODE: web
+          PAPERFORGE_DATA_DIR: /tmp/pf_smoke_data
+          APP_SECRET_KEY: ci-smoke-app-secret-key-please-ignore-0123456789
+          KEY_ENCRYPTION_SECRET: ci-smoke-enc-key-please-ignore-0123456789
+          REDIS_URL: ""
+        run: |
+          python - <<'PY'
+          import subprocess, time, urllib.request
+          from playwright.sync_api import sync_playwright
+
+          proc = subprocess.Popen(["python", "-m", "uvicorn", "paperforge.api:app", "--host", "127.0.0.1", "--port", "18849"])
+          try:
+              for _ in range(40):
+                  try:
+                      with urllib.request.urlopen("http://127.0.0.1:18849/api/v1/health", timeout=2) as r:
+                          if r.status == 200:
+                              break
+                  except Exception:
+                      time.sleep(0.25)
+              with urllib.request.urlopen("http://127.0.0.1:18849/api/v1/sample/docx", timeout=5) as r:
+                  assert r.status == 200 and len(r.read()) > 5000
+
+              errs = []
+              with sync_playwright() as p:
+                  b = p.chromium.launch()
+                  page = b.new_page(viewport={"width": 1280, "height": 800})
+                  page.on("pageerror", lambda e: errs.append(str(e)))
+                  page.goto("http://127.0.0.1:18849", wait_until="networkidle")
+                  page.locator("#btnThemeToggle").click()
+                  assert page.evaluate("document.documentElement.getAttribute('data-theme')") == "light"
+                  page.locator("#btnOpenArchModal").click()
+                  assert page.locator("#modalArchInfo").is_visible()
+                  page.keyboard.press("Escape")
+                  page.locator("#btnOpenSampleModal").click()
+                  page.locator("#samplePreviewBody h3").wait_for(timeout=8000)
+                  page.keyboard.press("Escape")
+                  page.set_viewport_size({"width": 390, "height": 844})
+                  overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+                  assert overflow <= 1, f"Mobile horizontal overflow: {overflow}"
+                  b.close()
+              assert not errs, f"Browser page errors: {errs}"
+              print("Playwright frontend smoke passed")
+          finally:
+              proc.terminate()
+              proc.wait(timeout=5)
           PY

@@ -6,12 +6,14 @@ export function createAccountAdminModule(ctx) {
   } = ctx;
 
   const PROVIDER_PRESETS = {
-    deepseek: { label: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', format: 'auto' },
-    qwen: { label: '通义千问', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', format: 'auto' },
-    siliconflow: { label: '硅基流动', url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', format: 'auto' },
-    moonshot: { label: 'Moonshot', url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', format: 'auto' },
+    deepseek: { label: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', format: 'chat_completions' },
+    zhipu: { label: '智谱 GLM', url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-plus', format: 'chat_completions' },
+    qwen: { label: '通义千问', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', format: 'chat_completions' },
+    siliconflow: { label: '硅基流动', url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', format: 'chat_completions' },
+    openrouter: { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4.1-mini', format: 'chat_completions' },
+    moonshot: { label: 'Moonshot', url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', format: 'chat_completions' },
     openai: { label: 'OpenAI', url: 'https://api.openai.com/v1', model: 'gpt-4.1', format: 'responses' },
-    ollama: { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b', format: 'auto' },
+    ollama: { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b', format: 'chat_completions' },
   };
   const STAGE_META = [
     { key: 'plan', modelId: '#cfgMPlan' },
@@ -498,7 +500,23 @@ export function createAccountAdminModule(ctx) {
     try {
       await refreshMe();
       const rows = await api('/api/v1/me/credits/ledger?limit=100');
-      $('#creditSummaryBox').innerHTML = `当前余额：<strong>${S.user?.credit_balance ?? 0} 积分</strong> · 账户：${esc(S.user?.email || '')}`;
+      const bal = Number(S.user?.credit_balance ?? 0);
+      const estPapers = bal > 0 ? Math.floor(bal / 5500) : 0;
+      $('#creditSummaryBox').innerHTML = `当前余额：<strong>${bal} 积分</strong> · 账户：${esc(S.user?.email || '')}<div class="muted" style="font-size:12px;margin-top:4px">${bal >= 5500 ? `按 8,000 字标准全流程均值测算，约可完成 <strong>${estPapers}</strong> 篇完整初稿（开启 BYOK 自有密钥不扣积分）。` : '余额偏低：可先使用兑换码充值，或开启 BYOK 自有密钥免积分运行。'}</div>`;
+      const estBox = $('#creditEstimateBox');
+      if (estBox) {
+        estBox.innerHTML = `<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">常见篇幅全流程参考消耗（规划 + 文献 + 写作 + 审稿 + 统合）</div>
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>论文类型 / 篇幅</th><th>参考总 Token</th><th>参考积分区间</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr><td>文献综述 / 设计方案（约 3,000 字）</td><td>1.2 万 – 2.5 万</td><td>1,500 – 3,200</td><td>含一次审稿与统合</td></tr>
+              <tr><td>课程论文（约 5,000 字）</td><td>2.0 万 – 4.0 万</td><td>2,400 – 4,800</td><td>按标准倍率估算</td></tr>
+              <tr><td>本科毕业论文（8,000 – 10,000 字）</td><td>3.0 万 – 6.5 万</td><td>3,500 – 8,000</td><td>含分片并发与重排</td></tr>
+              <tr><td>硕士学位论文（约 20,000 字）</td><td>7.5 万 – 15 万</td><td>8,500 – 18,000</td><td>建议分章节按需执行</td></tr>
+            </tbody>
+          </table></div>
+          <div class="muted" style="font-size:11.5px;margin-top:6px">实际扣费按上游模型真实返回的 prompt / completion tokens 与后台倍率结算；开启 BYOK 自有 Key 不消耗平台积分。</div>`;
+      }
       if (!rows.length) {
         $('#creditLedgerWrap').innerHTML = '<div class="empty-hint">暂无额度变动记录</div>';
       } else {

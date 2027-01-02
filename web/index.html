@@ -18,7 +18,9 @@
   <meta name="twitter:image" content="/og-cover.png" />
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236366f1'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' dominant-baseline='middle' fill='white' font-family='sans-serif' font-size='34' font-weight='700'%3E%E6%9E%A2%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/css/app.css?v=2.6.6" />
+  <link rel="stylesheet" href="/css/tokens.css?v=2.7.0" />
+  <link rel="stylesheet" href="/css/landing.css?v=2.7.0" />
+  <link rel="stylesheet" href="/css/workspace.css?v=2.7.0" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -32,7 +34,7 @@
       <button id="btnMobileSidebar" class="btn btn-ghost btn-icon mobile-sidebar-toggle hidden" type="button" aria-label="打开或收起项目列表" aria-expanded="false" aria-controls="appSidebar">☰</button>
       <div class="logo">枢</div>
       <div class="brand-copy">
-        <div class="brand-title">文枢 <span class="ver">v2.6.6</span></div>
+        <div class="brand-title">文枢 <span class="ver">v2.7.0</span></div>
         <div class="brand-sub">多智能体协同科研写作工作台</div>
       </div>
     </div>
@@ -76,10 +78,11 @@
           <a href="#sec-compare">实时质检对比</a>
           <a href="#sec-pipeline">五阶段流水线</a>
           <a href="#sec-bento">核心能力</a>
-          <a href="#sec-modes">使用模式</a>
+          <a href="#sec-faq">常见问题</a>
+          <a href="https://github.com/sj204413148-cpu/paperforge-web" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
         </nav>
 
-        <div class="hero-eyebrow"><span class="spark" aria-hidden="true"></span>文枢 v2.6.6 · 多智能体学术写作中枢</div>
+        <div class="hero-eyebrow"><span class="spark" aria-hidden="true"></span>文枢 v2.7.0 · 多智能体学术写作中枢</div>
 
         <h1 class="hero-title">
           <span class="mask-line"><span class="mask-inner">让多智能体协同</span></span>
@@ -92,7 +95,9 @@
 
         <div class="hero-ctas">
           <button id="btnHeroPrimary" type="button" class="btn btn-primary hero-cta-btn">立即开始写作 →</button>
-          <a href="#sec-compare" class="btn btn-ghost">查看实时质检对比 ↓</a>
+          <button id="btnOpenSampleModal" type="button" class="btn btn-ghost">体验示例工作台</button>
+          <a href="/api/v1/sample/docx" class="btn btn-ghost" download>下载样例 Word</a>
+          <button id="btnMobileJumpAuth" type="button" class="btn btn-secondary mobile-only-cta">直达登录 ↓</button>
         </div>
 
         <div id="heroEntryStatus" class="hero-entry-status" role="status" aria-live="polite">
@@ -417,6 +422,7 @@
           <div class="mode-head"><h3>Web 体验额度</h3><span class="pill pill-muted">开箱即用</span></div>
           <p class="muted">注册即获平台初始赠送积分，直接调用默认模型，无需自备 API Key。</p>
           <ul>
+            <li>单篇 8,000 字全流程约 3,500–8,000 积分</li>
             <li>SMTP 邮箱验证码安全注册</li>
             <li>按实际 Token 透明原子扣费</li>
             <li>积分余额与消费流水可随时核查</li>
@@ -448,6 +454,32 @@
       </div>
     </section>
 
+    <!-- 常见问题 FAQ -->
+    <section id="sec-faq" class="landing-section" data-reveal>
+      <div class="sec-center-head">
+        <div class="sec-eyebrow">FAQ</div>
+        <h2 class="sec-title">常见问题与<em class="serif-italic">透明说明</em></h2>
+      </div>
+      <div class="faq-list">
+        <details class="faq-item" open>
+          <summary>不注册账号、不填 API Key 可以先体验哪些功能？</summary>
+          <p class="muted">首页支持免登录预览完整示例工作台（含章节正文、GB/T 7714 参考文献与质检报告），并可直接下载真实排版样例 Word（.docx）与 Markdown（.md）。本地开源部署版本免登录即可使用项目管理、真实文献检索、手动写作与规范导出。</p>
+        </details>
+        <details class="faq-item">
+          <summary>哪些功能免费，哪些功能会消耗积分？</summary>
+          <p class="muted">项目管理、真实文献检索、题录去重、一致性机器质检、Word / Markdown 导出以及使用自有 API Key（BYOK）均免费不扣积分；仅调用平台内置模型执行生成/返修任务时按实际 Token 消耗积分（8,000 字标准全流程参考约 3,500–8,000 积分）。积分刚好归零时，当次已扣费并正常返回的正文会完整保留。</p>
+        </details>
+        <details class="faq-item">
+          <summary>我的论文原稿、个人信息与 API Key 安全吗？</summary>
+          <p class="muted">Web 端 API Key 经 Fernet 强加密存储，账号数据严格按租户隔离。发送给大模型前自动脱敏手机号、身份证号、邮箱及封面姓名/学号/导师字段。如需数据完全不出本机，推荐使用开源 Local 模式直连本机 Ollama / vLLM。</p>
+        </details>
+        <details class="faq-item">
+          <summary>AI 返修或断流会不会覆盖我已经写好的内容？</summary>
+          <p class="muted">不会。上游流式断流或异常结束会标记为 incomplete 并完整保留原稿；AI 返修前会记录正文哈希基线，检测到您在途手动保存冲突时会自动保留您的最新手稿，并将 AI 稿存为待确认候选稿；恢复历史大纲时会按文献 ID 自动重映射引用编号。</p>
+        </details>
+      </div>
+    </section>
+
     <!-- Section 7: Horizon Arc Ending CTA + Minimal Footer -->
     <section class="landing-cta" data-reveal>
       <div class="horizon-arc" aria-hidden="true"></div>
@@ -460,7 +492,7 @@
         </div>
       </div>
       <footer class="landing-footer">
-        <span>文枢 v2.6.6 · MIT License</span>
+        <span>文枢 v2.7.0 · MIT License · <a href="https://github.com/sj204413148-cpu/paperforge-web" target="_blank" rel="noopener noreferrer" class="link-btn">GitHub 开源仓库</a></span>
         <span class="muted">OpenAlex · Crossref · Semantic Scholar · GB/T 7714-2015 · <button id="btnOpenLegalFooter" type="button" class="link-btn">学术诚信与隐私声明</button></span>
       </footer>
     </section>
@@ -558,6 +590,7 @@
             <div>
               <span id="consoleDot" class="dot"></span>
               <strong>智能体运行控制台</strong>
+              <span id="consoleTimer" class="console-timer muted"></span>
               <span id="consoleStatus" class="muted" style="margin-left:8px"></span>
             </div>
             <div style="display:flex;gap:8px;align-items:center">
@@ -769,6 +802,10 @@
 
         <!-- Tab 3: Write -->
         <div class="tab-panel" id="tab-write">
+          <div id="mobileWriteTip" class="mobile-write-tip" role="note">
+            <span>📱 手机端更适合查看进度、核对审稿与导出下载；长文精修建议在电脑端使用。</span>
+            <button id="btnDismissMobileWriteTip" type="button" class="btn btn-ghost btn-xs" aria-label="收起提示">知道了</button>
+          </div>
           <div class="card">
             <div class="card-head">
               <h3>并发分片写作</h3>
@@ -804,6 +841,7 @@
                     <div class="btn-group">
                       <button id="btnContinueTruncated" class="btn btn-primary btn-xs hidden" type="button">⏩ 一键续写截断稿</button>
                       <button id="btnApplyPendingDraft" class="btn btn-ghost btn-xs hidden" type="button">采纳候选稿</button>
+                      <button id="btnRetryCurrentSection" class="btn btn-ghost btn-xs" type="button">🔁 仅重写此章</button>
                       <button id="btnClearDrafts" class="btn btn-ghost btn-xs" type="button">清除提醒</button>
                     </div>
                   </div>
@@ -912,6 +950,7 @@
                 <button id="btnModeBEdit" class="btn btn-ghost btn-sm">📋 外部统合协议 (Mode B)</button>
               </div>
             </div>
+            <div id="exportPrecheckStrip" class="precheck-strip hidden" aria-label="交付前体检摘要"></div>
             <div class="export-row">
               <div class="field" style="min-width:220px">
                 <label>Word 排版模板</label>
@@ -989,8 +1028,10 @@
       <div class="cfg-step-label"><span class="cfg-step-num">1</span>选择模型服务商</div>
       <div id="cfgProviderBar" class="provider-grid" role="group" aria-label="快捷选择模型服务商">
         <button type="button" class="provider-chip" data-provider="deepseek">DeepSeek</button>
+        <button type="button" class="provider-chip" data-provider="zhipu">智谱 GLM</button>
         <button type="button" class="provider-chip" data-provider="qwen">通义千问</button>
         <button type="button" class="provider-chip" data-provider="siliconflow">硅基流动</button>
+        <button type="button" class="provider-chip" data-provider="openrouter">OpenRouter</button>
         <button type="button" class="provider-chip" data-provider="moonshot">Moonshot</button>
         <button type="button" class="provider-chip" data-provider="openai">OpenAI</button>
         <button type="button" id="providerOllamaBtn" class="provider-chip" data-provider="ollama">本地 Ollama</button>
@@ -1066,8 +1107,10 @@
                     <select id="cfgStageProv_plan" data-stage-provider="plan">
                       <option value="">— 选择以快捷填入 —</option>
                       <option value="deepseek">DeepSeek</option>
+                      <option value="zhipu">智谱 GLM</option>
                       <option value="qwen">通义千问</option>
                       <option value="siliconflow">硅基流动</option>
+                      <option value="openrouter">OpenRouter</option>
                       <option value="moonshot">Moonshot</option>
                       <option value="openai">OpenAI</option>
                       <option value="ollama" class="stage-prov-ollama">本地 Ollama</option>
@@ -1115,8 +1158,10 @@
                     <select id="cfgStageProv_literature" data-stage-provider="literature">
                       <option value="">— 选择以快捷填入 —</option>
                       <option value="deepseek">DeepSeek</option>
+                      <option value="zhipu">智谱 GLM</option>
                       <option value="qwen">通义千问</option>
                       <option value="siliconflow">硅基流动</option>
+                      <option value="openrouter">OpenRouter</option>
                       <option value="moonshot">Moonshot</option>
                       <option value="openai">OpenAI</option>
                       <option value="ollama" class="stage-prov-ollama">本地 Ollama</option>
@@ -1164,8 +1209,10 @@
                     <select id="cfgStageProv_write" data-stage-provider="write">
                       <option value="">— 选择以快捷填入 —</option>
                       <option value="deepseek">DeepSeek</option>
+                      <option value="zhipu">智谱 GLM</option>
                       <option value="qwen">通义千问</option>
                       <option value="siliconflow">硅基流动</option>
+                      <option value="openrouter">OpenRouter</option>
                       <option value="moonshot">Moonshot</option>
                       <option value="openai">OpenAI</option>
                       <option value="ollama" class="stage-prov-ollama">本地 Ollama</option>
@@ -1213,8 +1260,10 @@
                     <select id="cfgStageProv_review" data-stage-provider="review">
                       <option value="">— 选择以快捷填入 —</option>
                       <option value="deepseek">DeepSeek</option>
+                      <option value="zhipu">智谱 GLM</option>
                       <option value="qwen">通义千问</option>
                       <option value="siliconflow">硅基流动</option>
+                      <option value="openrouter">OpenRouter</option>
                       <option value="moonshot">Moonshot</option>
                       <option value="openai">OpenAI</option>
                       <option value="ollama" class="stage-prov-ollama">本地 Ollama</option>
@@ -1262,8 +1311,10 @@
                     <select id="cfgStageProv_edit" data-stage-provider="edit">
                       <option value="">— 选择以快捷填入 —</option>
                       <option value="deepseek">DeepSeek</option>
+                      <option value="zhipu">智谱 GLM</option>
                       <option value="qwen">通义千问</option>
                       <option value="siliconflow">硅基流动</option>
+                      <option value="openrouter">OpenRouter</option>
                       <option value="moonshot">Moonshot</option>
                       <option value="openai">OpenAI</option>
                       <option value="ollama" class="stage-prov-ollama">本地 Ollama</option>
@@ -1348,6 +1399,7 @@
         <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalCredits">✕</button>
       </div>
       <div id="creditSummaryBox" class="sub-card" style="margin-bottom:10px"></div>
+      <div id="creditEstimateBox" class="sub-card" style="margin-bottom:10px"></div>
       <div class="sub-card" style="margin-bottom:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <strong style="font-size:12.5px">兑换码充值</strong>
         <input id="redeemCodeInput" type="text" placeholder="输入兑换码（如 WS-XXXX-XXXX-XXXX）" style="flex:1;min-width:190px;text-transform:uppercase" />
@@ -1866,6 +1918,28 @@
     </div>
   </div>
 
+  <!-- 免登录示例论文与质检报告预览弹窗 -->
+  <div id="modalSamplePreview" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="sampleModalTitle">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <h3 id="sampleModalTitle">👁 免登录示例工作台 · 真实排版预览</h3>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalSamplePreview">✕</button>
+      </div>
+      <div id="samplePreviewTabs" class="sample-tabs" role="tablist" aria-label="示例内容切换">
+        <button type="button" class="sample-tab active" data-stab="paper" role="tab">正文 / 公式 / 三线表</button>
+        <button type="button" class="sample-tab" data-stab="refs" role="tab">GB/T 7714 参考文献</button>
+        <button type="button" class="sample-tab" data-stab="quality" role="tab">质检体检报告</button>
+      </div>
+      <div id="samplePreviewBody" class="sample-preview-body"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="modalSamplePreview">关闭</button>
+        <a href="/api/v1/sample/md" class="btn btn-ghost" download>下载样例 Markdown (.md)</a>
+        <a href="/api/v1/sample/docx" class="btn btn-secondary" download>下载样例 Word (.docx)</a>
+        <button id="btnSampleGoRegister" type="button" class="btn btn-primary">注册并开始我的论文 →</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 双模式架构说明弹窗 -->
   <div id="modalArchInfo" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="archModalTitle">
     <div class="modal-card modal-lg">
@@ -1921,8 +1995,8 @@
   <div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
 
   <div id="toast" class="toast"></div>
-  <script src="/js/utils.js?v=2.6.6"></script>
-  <script type="module" src="/js/app.js?v=2.6.6"></script>
-  <script src="/js/motion.js?v=2.6.6"></script>
+  <script src="/js/utils.js?v=2.7.0"></script>
+  <script type="module" src="/js/app.js?v=2.7.0"></script>
+  <script src="/js/motion.js?v=2.7.0"></script>
 </body>
 </html>

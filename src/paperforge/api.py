@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import (
     __version__,
+    alerts,
     auth,
     billing,
     crypto,
@@ -39,7 +40,7 @@ from .config import (
     smtp_ready,
     validate_startup_config,
 )
-from .routes import admin, auth_account, pipeline_export, projects_refs
+from .routes import admin, auth_account, pipeline_export, projects_refs, sample
 from .routes.deps import (  # noqa: F401
     MAX_FIGURE_BYTES,
     MAX_MATERIAL_CHARS,
@@ -150,8 +151,13 @@ async def _runtime_error(_: Request, exc: RuntimeError):
 
 
 @app.exception_handler(Exception)
-async def _unhandled_error(_: Request, exc: Exception):
+async def _unhandled_error(request: Request, exc: Exception):
     log.exception("Unhandled server error: %s", exc)
+    await alerts.notify_alert(
+        "api_500",
+        "API 未捕获异常 (HTTP 500)",
+        f"{request.method} {request.url.path} · {exc.__class__.__name__}: {exc}",
+    )
     if is_web_mode():
         return JSONResponse(status_code=500, content={"detail": "服务器内部错误，请稍后重试"})
     return JSONResponse(status_code=500, content={"detail": str(exc)})
@@ -256,6 +262,7 @@ app.include_router(auth_account.router)
 app.include_router(admin.router)
 app.include_router(projects_refs.router)
 app.include_router(pipeline_export.router)
+app.include_router(sample.router)
 
 # Static web (must stay last so API routes take precedence)
 if WEB_DIR.exists():

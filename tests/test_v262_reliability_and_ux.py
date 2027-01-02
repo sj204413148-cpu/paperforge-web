@@ -120,8 +120,8 @@ def test_frontend_ux_guards_esm_syntax_and_deploy_consistency():
     assert 'id="modalDialog"' in index_html
     assert 'role="dialog"' in index_html and 'aria-modal="true"' in index_html
 
-    # 3. Mobile <640px CSS rules exist
-    app_css = (repo / "web" / "css" / "app.css").read_text(encoding="utf-8")
+    # 3. Mobile <640px CSS rules exist (modular CSS files)
+    app_css = "\n".join(p.read_text(encoding="utf-8") for p in sorted((repo / "web" / "css").glob("*.css")))
     assert "@media (max-width: 640px)" in app_css
 
     # 4. Dockerfile, nginx.conf, docker-compose.yml & CI workflow alignment

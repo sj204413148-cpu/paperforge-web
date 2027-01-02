@@ -1,8 +1,76 @@
-/* 文枢 v2.6.1 — 实时预览、引文悬浮卡、交稿体检单、导出历史与 Mode B 协议模块 */
+/* 文枢 v2.7.0 — 实时预览、引文悬浮卡、进度计时、交付前体检、导出历史与 Mode B 协议模块 */
 export function createEditorToolsModule(ctx) {
   const {
     S, $, $$, esc, U, api, toast, openModal, closeModal, copyText, loadProject
   } = ctx;
+
+  let _jobTimer = null;
+  let _jobStartedAt = 0;
+  let _jobTotalStages = 1;
+  let _jobDoneStages = 0;
+  let _jobCurStageLabel = '';
+
+  const _STAGE_LABELS = {
+    plan: '选题规划',
+    literature: '真实文献',
+    write: '并发写作',
+    review: '审稿质检',
+    edit: '统合返修',
+  };
+
+  function _fmtDuration(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+
+  function _renderJobTimer() {
+    const el = $('#consoleTimer');
+    if (!el || !_jobStartedAt) return;
+    const elapsed = (Date.now() - _jobStartedAt) / 1000;
+    const pct = _jobTotalStages > 0 ? Math.min(99, Math.round((_jobDoneStages / _jobTotalStages) * 100)) : 0;
+    let etaPart = '';
+    if (_jobDoneStages > 0 && _jobDoneStages < _jobTotalStages) {
+      const estRemain = (elapsed / _jobDoneStages) * (_jobTotalStages - _jobDoneStages);
+      etaPart = ` · 预计剩余 ${_fmtDuration(estRemain)}`;
+    }
+    const stagePart = _jobCurStageLabel ? ` · ${_jobCurStageLabel}` : '';
+    el.textContent = `⏱ ${_fmtDuration(elapsed)} (${_jobDoneStages}/${_jobTotalStages} · ${pct}%${stagePart}${etaPart})`;
+  }
+
+  function startJobTimer(stages = []) {
+    stopJobTimer();
+    _jobStartedAt = Date.now();
+    _jobTotalStages = Math.max(1, Array.isArray(stages) ? stages.length : 1);
+    _jobDoneStages = 0;
+    _jobCurStageLabel = stages?.[0] ? (_STAGE_LABELS[stages[0]] || stages[0]) : '';
+    _renderJobTimer();
+    _jobTimer = setInterval(_renderJobTimer, 1000);
+  }
+
+  function updateJobProgress(stage, isDone = false) {
+    if (!_jobStartedAt) startJobTimer([stage || 'write']);
+    if (isDone) {
+      _jobDoneStages = Math.min(_jobTotalStages, _jobDoneStages + 1);
+    } else if (stage) {
+      _jobCurStageLabel = _STAGE_LABELS[stage] || stage;
+    }
+    _renderJobTimer();
+  }
+
+  function stopJobTimer(finalNote = '') {
+    if (_jobTimer) {
+      clearInterval(_jobTimer);
+      _jobTimer = null;
+    }
+    const el = $('#consoleTimer');
+    if (el && _jobStartedAt) {
+      const elapsed = (Date.now() - _jobStartedAt) / 1000;
+      el.textContent = finalNote ? `${finalNote} · 用时 ${_fmtDuration(elapsed)}` : `已完成 · 用时 ${_fmtDuration(elapsed)}`;
+    }
+    _jobStartedAt = 0;
+  }
 
   /* ================================================================ Mode B Modal */
   function refreshEditorPreview() {
@@ -34,7 +102,40 @@ export function createEditorToolsModule(ctx) {
     });
   }
 
+  function renderExportPrecheck() {
+    const strip = $('#exportPrecheckStrip');
+    if (!strip || !S.project) return;
+    const totalChars = (S.sections || []).reduce((acc, s) => {
+      const txt = String(s.content || '').replace(/\s+/g, '');
+      return acc + txt.length;
+    }, 0);
+    const targetWords = Math.max(1, Number(S.project.words) || 10000);
+    const rate = Math.round((totalChars / targetWords) * 100);
+    const selRefs = (S.references || []).filter((r) => r.selected);
+    const q = S.quality || {};
+    const stats = q.stats || {};
+    const citedCount = Number(stats.cited_refs ?? (q.cited_indices ? q.cited_indices.length : 0));
+    const uncitedCount = Math.max(0, selRefs.length - citedCount);
+    const termIssues = Array.isArray(q.issues)
+      ? q.issues.filter((i) => /术语/.test(String(i.type || ''))).length
+      : 0;
+    const badCites = Array.isArray(stats.out_of_range) ? stats.out_of_range.length : 0;
+    const truncCount = Array.isArray(S.project.truncated_drafts)
+      ? S.project.truncated_drafts.length
+      : (S.project.truncated_drafts && typeof S.project.truncated_drafts === 'object' ? Object.keys(S.project.truncated_drafts).length : 0);
+
+    const riskOk = badCites === 0 && truncCount === 0;
+    strip.classList.remove('hidden');
+    strip.innerHTML = `
+      <div class="precheck-tile"><span class="pc-lbl">目标字数达成率</span><strong class="pc-val ${rate >= 85 ? 'ok' : (rate >= 50 ? 'warn' : '')}">${rate}%</strong><span class="pc-sub">${totalChars} / ${targetWords} 字</span></div>
+      <div class="precheck-tile"><span class="pc-lbl">文献引用覆盖</span><strong class="pc-val ${uncitedCount === 0 && selRefs.length > 0 ? 'ok' : 'warn'}">${citedCount} / ${selRefs.length}</strong><span class="pc-sub">未引 ${uncitedCount} 篇</span></div>
+      <div class="precheck-tile"><span class="pc-lbl">术语待统一项</span><strong class="pc-val ${termIssues === 0 ? 'ok' : 'warn'}">${termIssues} 项</strong><span class="pc-sub">${termIssues === 0 ? '跨章一致' : '可一键统一'}</span></div>
+      <div class="precheck-tile"><span class="pc-lbl">残稿 / 越界引文</span><strong class="pc-val ${riskOk ? 'ok' : 'err'}">${riskOk ? '通过' : `${truncCount} 残 / ${badCites} 越`}</strong><span class="pc-sub">${riskOk ? '可放心导出' : '建议先处理'}</span></div>
+    `;
+  }
+
   function renderExportChecklistAndHistory(overrideChecklist = null) {
+    renderExportPrecheck();
     const cl = overrideChecklist || S.quality?.delivery_checklist;
     const clBox = $('#deliveryChecklistBox');
     if (clBox) {
@@ -157,5 +258,8 @@ export function createEditorToolsModule(ctx) {
 
 
 
-  return { refreshEditorPreview, renderExportChecklistAndHistory, openModeB, submitModeB };
+  return {
+    refreshEditorPreview, renderExportChecklistAndHistory, openModeB, submitModeB,
+    startJobTimer, updateJobProgress, stopJobTimer,
+  };
 }

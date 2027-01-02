@@ -1,11 +1,11 @@
-/* 文枢 v2.6.6 — 零构建原生 ES Module 主工作台入口 */
-import { createOnboardingModule } from './modules/onboarding.js?v=2.6.6';
-import { createLiteratureModule } from './modules/literature.js?v=2.6.6';
-import { createAccountAdminModule } from './modules/account_admin.js?v=2.6.6';
-import { createEditorToolsModule } from './modules/editor_tools.js?v=2.6.6';
-import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.6';
-import { createDialogModule } from './modules/dialog.js?v=2.6.6';
-import { createLandingModule } from './modules/landing.js?v=2.6.6';
+/* 文枢 v2.7.0 — 零构建原生 ES Module 主工作台入口 */
+import { createOnboardingModule } from './modules/onboarding.js?v=2.7.0';
+import { createLiteratureModule } from './modules/literature.js?v=2.7.0';
+import { createAccountAdminModule } from './modules/account_admin.js?v=2.7.0';
+import { createEditorToolsModule } from './modules/editor_tools.js?v=2.7.0';
+import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.7.0';
+import { createDialogModule } from './modules/dialog.js?v=2.7.0';
+import { createLandingModule } from './modules/landing.js?v=2.7.0';
 
   'use strict';
 
@@ -620,6 +620,7 @@ import { createLandingModule } from './modules/landing.js?v=2.6.6';
 
     if (dot) dot.className = isPartial ? 'dot running' : 'dot done';
     if (cStatus) cStatus.textContent = isPartial ? '部分完成（存在失败分片或截断）' : '任务全部完成';
+    stopJobTimer(isPartial ? '部分完成' : '已完成');
     appendConsole(
       isPartial ? 'PARTIAL' : 'DONE',
       isPartial ? 'error' : 'done',
@@ -683,11 +684,13 @@ import { createLandingModule } from './modules/landing.js?v=2.6.6';
     es.addEventListener('job_start', (e) => {
       if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
+      startJobTimer(d.stages || []);
       appendConsole('JOB', 'start', `启动阶段：${(d.stages || []).join(' → ')}`);
     });
     es.addEventListener('stage_start', (e) => {
       if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
+      updateJobProgress(d.stage, false);
       appendConsole(d.stage || 'STAGE', 'start', `进入「${d.role || d.stage}」阶段`);
     });
     es.addEventListener('stage_skip', (e) => {
@@ -709,6 +712,7 @@ import { createLandingModule } from './modules/landing.js?v=2.6.6';
     es.addEventListener('stage_done', async (e) => {
       if (!S.project || S.project.id !== pid) return;
       const d = parse(e);
+      updateJobProgress(d.stage, true);
       appendConsole(d.stage || 'STAGE', 'done', `阶段完成（${d.seconds ?? 0}s）`);
       if (S.project && S.project.id === pid) await refreshSilent(pid);
     });
@@ -1210,6 +1214,7 @@ import { createLandingModule } from './modules/landing.js?v=2.6.6';
   } = createAccountAdminModule(_ctx);
   const {
     refreshEditorPreview, renderExportChecklistAndHistory, openModeB, submitModeB,
+    startJobTimer, updateJobProgress, stopJobTimer,
   } = createEditorToolsModule(_ctx);
   const { syncLandingState, bindAuthForms, showBootError, hideBootError } = createLandingModule({
     S, $, $$, api, toast, isWeb, showAppShell, bootWorkspace, switchTab, openModal, closeModal,

@@ -526,7 +526,7 @@ def test_web01_web06_web07_web08_billing_atomicity_and_error_redaction(monkeypat
 
 # ------------------------------------------------------------------ UI contract (v1 obsidian dark + mobile/tablet topbar)
 def test_ui_upgrade_contract_dark_ink_jade_and_interactive_modules():
-    css = Path("web/css/app.css").read_text(encoding="utf-8")
+    css = "\n".join(p.read_text(encoding="utf-8") for p in sorted(Path("web/css").glob("*.css")))
     html = Path("web/index.html").read_text(encoding="utf-8")
     motion = Path("web/js/motion.js").read_text(encoding="utf-8")
     acct = Path("web/js/modules/account_admin.js").read_text(encoding="utf-8")

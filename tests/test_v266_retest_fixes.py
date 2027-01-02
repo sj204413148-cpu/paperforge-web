@@ -311,7 +311,7 @@ def test_nginx_soft404_seo_assets_and_ui_accessibility():
         assert token in html, f"missing {token} in index.html"
     assert 'data-focus-auth="1">了解双模式架构' not in html
 
-    css = (ROOT / "web" / "css" / "app.css").read_text("utf-8")
+    css = "\n".join(p.read_text("utf-8") for p in sorted((ROOT / "web" / "css").glob("*.css")))
     assert ".boot-error-view" in css
     assert "min-height: 36px;" in css
     assert "min-height: 40px;" in css

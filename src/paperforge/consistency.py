@@ -382,6 +382,95 @@ def check_consistency(
             "fix": "请在写作页续写补全，或核对原稿无误后手动清除残稿提示后再定稿导出",
         })
 
+    # 4.6 Block pass/final export if unresolved conflict/pending drafts or unverified outline-restored citations remain
+    raw_pending = meta_chk.get("pending_drafts")
+    if isinstance(raw_pending, list) and raw_pending:
+        p_secs = [str(it.get("heading") or "") for it in raw_pending if isinstance(it, dict) and it.get("heading")]
+        issues.append({
+            "type": "修改冲突",
+            "severity": "error",
+            "section": p_secs[0] if p_secs else "",
+            "sections": p_secs,
+            "detail": f"存在 {len(raw_pending)} 份待确认的候选稿或并发修改冲突",
+            "fix": "请在写作页逐份对比，选择采纳或放弃后再定稿导出",
+        })
+    if meta_chk.get("outline_restore_ref_unverified"):
+        issues.append({
+            "type": "引用",
+            "severity": "error",
+            "section": "",
+            "sections": [],
+            "detail": "刚恢复的历史大纲缺少文献 ID 映射记录，原有引用编号可能已错位",
+            "fix": "请人工逐条核对引用指向后，点击「清理越界并重排引用顺序」解除阻断",
+        })
+
+    # 4.7 Missing embedded figures (figure://), placeholder experimental data & figure/table numbering checks
+    from . import exporter_docx_xml as _exp_xml
+
+    missing_figs: list[tuple[str, str]] = []
+    fig_nums: list[int] = []
+    tab_nums: list[int] = []
+    placeholder_hits: list[tuple[str, str]] = []
+    owner_chk = str(project.get("user_id") or "local")
+    pid_chk = str(project.get("id") or "")
+    _placeholder_re = re.compile(r"(?:\[待补充[^\]]*\]|【待补充[^】]*】|\b(?:TODO|TBD|FIXME)\b|\bXX%)", re.I)
+    _fig_cap_re = re.compile(r"(?m)^\s*(?:图|Figure|Fig\.)\s*(\d+)(?:\s|$|[：:\-—])", re.I)
+    _tab_cap_re = re.compile(r"(?m)^\s*(?:表|Table)\s*(\d+)(?:\s|$|[：:\-—])", re.I)
+    for s in sections:
+        c_raw = str(s.get("content") or "")
+        if not c_raw:
+            continue
+        c_clean, _ = _mask_protected_spans(c_raw)
+        for m in re.finditer(r"!\[(.*?)\]\((figure://[^)\s]+)\)", c_raw):
+            cap, target = m.group(1), m.group(2).strip()
+            if pid_chk and _exp_xml._resolve_figure_path(target, owner_chk, pid_chk) is None:
+                missing_figs.append((s["heading"], cap or target))
+        pm = _placeholder_re.search(c_clean)
+        if pm:
+            placeholder_hits.append((s["heading"], pm.group(0)))
+        for fm in _fig_cap_re.finditer(c_clean):
+            fig_nums.append(int(fm.group(1)))
+        for tm in _tab_cap_re.finditer(c_clean):
+            tab_nums.append(int(tm.group(1)))
+
+    if missing_figs:
+        issues.append({
+            "type": "插图",
+            "severity": "error",
+            "section": missing_figs[0][0],
+            "sections": list(dict.fromkeys(h for h, _ in missing_figs)),
+            "detail": f"检测到 {len(missing_figs)} 处缺失插图文件（如：{', '.join(c for _, c in missing_figs[:4])}）",
+            "fix": "请重新上传缺失图片或删除对应图片引用",
+        })
+    if placeholder_hits:
+        issues.append({
+            "type": "实测数据",
+            "severity": "warning",
+            "section": placeholder_hits[0][0],
+            "sections": list(dict.fromkeys(h for h, _ in placeholder_hits)),
+            "detail": f"正文中存在待补充实测数据或占位标记（如：{', '.join(dict.fromkeys(t for _, t in placeholder_hits))}）",
+            "fix": "交稿前请替换为真实实验数据或删除占位标记",
+        })
+    for label, nums in (("图", fig_nums), ("表", tab_nums)):
+        if len(nums) >= 2:
+            dups = sorted({n for n in nums if nums.count(n) > 1})
+            expected = list(range(1, max(nums) + 1))
+            gaps = [n for n in expected if n not in nums]
+            if dups or gaps:
+                parts = []
+                if dups:
+                    parts.append(f"重复编号 {dups}")
+                if gaps:
+                    parts.append(f"跳号缺失 {gaps}")
+                issues.append({
+                    "type": "图表编号",
+                    "severity": "warning",
+                    "section": "",
+                    "sections": [],
+                    "detail": f"{label}题编号异常：{'，'.join(parts)}",
+                    "fix": f"请按全文出现顺序统一核对{label} 1、{label} 2…编号",
+                })
+
     # 5. School-specific compliance hints (e.g., GZNU quality standard, non-blocking warnings/info)
     owner = str(project.get("user_id") or "local")
     tpl = templates.get_template(project.get("school_template"), user_id=owner)

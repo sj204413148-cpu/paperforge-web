@@ -146,6 +146,18 @@ export function bindEditorAndExportEvents(ctx) {
     $('#btnWriteAll').addEventListener('click', () => startRun(['write'], {
       only_empty: false, group_size: Number($('#wGroupSize').value) || 2,
     }));
+    $('#btnRetryCurrentSection')?.addEventListener('click', () => {
+      if (!S.selectedSecId) { toast('请先选择要重试的章节', true); return; }
+      startRun(['write'], { only_empty: false, group_size: 1, section_ids: [S.selectedSecId] });
+    });
+    const mTip = $('#mobileWriteTip');
+    try {
+      if (mTip && sessionStorage.getItem('ws_hide_mobile_write_tip') === '1') mTip.classList.add('hidden');
+    } catch {}
+    $('#btnDismissMobileWriteTip')?.addEventListener('click', () => {
+      mTip?.classList.add('hidden');
+      try { sessionStorage.setItem('ws_hide_mobile_write_tip', '1'); } catch {}
+    });
     $('#btnModeBWrite').addEventListener('click', () => openModeB('write'));
     const saveDraftDebounced = (U.debounce ? U.debounce : (fn) => fn)((sid, draftObj, baseObj) => {
       if (sid && U.saveDraft) U.saveDraft(sid, draftObj, baseObj);

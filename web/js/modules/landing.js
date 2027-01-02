@@ -274,6 +274,62 @@ export function createLandingModule(ctx) {
     }
   }
 
+  let _sampleData = null;
+
+  function renderSampleTab(tab) {
+    const body = $('#samplePreviewBody');
+    if (!body || !_sampleData) return;
+    $$('#samplePreviewTabs .sample-tab').forEach((b) => b.classList.toggle('active', b.dataset.stab === tab));
+    const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\x22/g, '&quot;');
+    if (tab === 'refs') {
+      const refs = _sampleData.references || [];
+      const refItems = refs.map((r) => '<li><div>' + escFn(r.formatted || r.title) + '</div><div class="muted" style="font-size:11.5px;margin-top:2px">DOI: <code>' + escFn(r.doi || '无') + '</code></div></li>').join('');
+      body.innerHTML = '<ol class="sample-ref-list">' + refItems + '</ol>';
+    } else if (tab === 'quality') {
+      const q = _sampleData.quality || {};
+      const st = q.stats || {};
+      const issues = q.issues || [];
+      const issueItems = issues.map((i) => '<li><strong>[' + escFn(i.type || '检查') + ']</strong> ' + escFn(i.message || '') + '</li>').join('');
+      const issueHtml = issues.length
+        ? '<ul class="arch-list">' + issueItems + '</ul>'
+        : '<p class="muted" style="margin:0">未发现越界引文、断流残稿或术语混写问题，已满足导出条件。</p>';
+      body.innerHTML = '<div class="metrics-grid" style="margin-bottom:10px">'
+        + '<div class="stat-tile"><div class="lbl">正文总字数</div><div class="val">' + String(st.total_chars ?? '-') + '</div></div>'
+        + '<div class="stat-tile"><div class="lbl">已选文献</div><div class="val">' + String(st.selected_refs ?? (_sampleData.references || []).length) + '</div></div>'
+        + '<div class="stat-tile"><div class="lbl">越界引文</div><div class="val">' + String((st.out_of_range || []).length) + '</div></div>'
+        + '<div class="stat-tile"><div class="lbl">质检结论</div><div class="val">' + (q.ok === false ? '待修' : '通过') + '</div></div>'
+        + '</div>' + issueHtml;
+    } else {
+      const p = _sampleData.project || {};
+      const secs = _sampleData.sections || [];
+      const U = window.WenshuUtils || {};
+      const proseHtml = secs.map((s) => {
+        const inner = U.renderPaperPreview ? U.renderPaperPreview(s.content || '', 'sample') : escFn(s.content || '').replace(/\n/g, '<br>');
+        return '<h4>' + escFn(s.heading) + '</h4><div class="sample-sec-body">' + inner + '</div>';
+      }).join('');
+      body.innerHTML = '<div class="sample-paper-head"><h3>' + escFn(p.title) + '</h3>'
+        + '<div class="muted" style="font-size:12px">' + escFn(p.doc_type) + ' · ' + escFn(p.degree) + ' · 模板：' + escFn(p.school_template) + '</div>'
+        + '<p class="sample-abs"><strong>摘要：</strong>' + escFn(p.abstract_zh) + '</p>'
+        + '<div class="muted" style="font-size:12px"><strong>关键词：</strong>' + escFn(p.keywords_zh) + '</div></div>'
+        + '<div class="sample-paper-prose">' + proseHtml + '</div>';
+    }
+  }
+
+  async function openSamplePreviewModal() {
+    openModal?.('modalSamplePreview');
+    const body = $('#samplePreviewBody');
+    if (!_sampleData) {
+      if (body) body.innerHTML = '<div class="empty-hint">正在载入免登录示例论文与质检报告…</div>';
+      try {
+        _sampleData = await api('/api/v1/sample/preview');
+      } catch (err) {
+        if (body) body.innerHTML = `<div class="empty-hint">载入示例失败：${String(err.message || '')}</div>`;
+        return;
+      }
+    }
+    renderSampleTab('paper');
+  }
+
   function bindAuthForms() {
     $('#btnHeroPrimary')?.addEventListener('click', () => {
       if ($('#btnHeroPrimary')?.dataset.directEnter === '1') {
@@ -311,6 +367,22 @@ export function createLandingModule(ctx) {
     });
 
     $('#btnOpenArchModal')?.addEventListener('click', () => openModal?.('modalArchInfo'));
+    $('#btnOpenSampleModal')?.addEventListener('click', openSamplePreviewModal);
+    $('#btnOpenSampleCard')?.addEventListener('click', openSamplePreviewModal);
+    $$('#samplePreviewTabs .sample-tab').forEach((btn) => {
+      btn.addEventListener('click', () => renderSampleTab(btn.dataset.stab || 'paper'));
+    });
+    $('#btnSampleGoRegister')?.addEventListener('click', () => {
+      closeModal?.('modalSamplePreview');
+      switchAuthTab('register');
+      $('#authCard')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => $('#regEmail')?.focus({ preventScroll: true }), 260);
+    });
+    $('#btnMobileJumpAuth')?.addEventListener('click', () => {
+      switchAuthTab('login');
+      $('#authCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setTimeout(() => $('#loginEmail')?.focus({ preventScroll: true }), 260);
+    });
     $('#btnArchGoAuth')?.addEventListener('click', () => {
       closeModal?.('modalArchInfo');
       switchAuthTab('login');

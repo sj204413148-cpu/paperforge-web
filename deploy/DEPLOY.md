@@ -1,4 +1,4 @@
-# 文枢（PaperForge v2.6.1）服务器一键部署指南（Docker Compose）
+# 文枢（PaperForge v2.7.0）服务器一键部署指南（Docker Compose）
 
 ## 1. 准备服务器环境
 
@@ -97,3 +97,14 @@ docker compose --env-file .env.web exec api paperforge cleanup --days 30 --expor
 git pull
 docker compose --env-file .env.web up -d --build
 ```
+
+## 7. 定时备份与轻量错误告警（v2.7.0）
+
+- **PostgreSQL 每日定时备份**（自动验证 `.sql.gz` 完整性并保留最近 7 天，避免覆盖/误删旧备份）：
+  ```bash
+  crontab -e
+  # 每天凌晨 03:00 执行备份
+  0 3 * * * cd /path/to/paperforge-web && sh deploy/backup_pg.sh >> ./backups/backup.log 2>&1
+  ```
+- **轻量 Webhook 错误告警**（兼容通用 JSON / 飞书 / 钉钉机器人）：在 `.env.web` 中配置 `ALERT_WEBHOOK_URL` 与 `ALERT_COOLDOWN_SECONDS=300`（默认 5 分钟冷却防告警风暴）。启用后，API 未捕获异常、Worker 任务异常与僵死任务恢复将自动推送告警。
+- **网关限流生效**：[nginx.conf](nginx.conf) 已内置 `auth_login_zone`（10r/m）与 `auth_code_zone`（5r/m），修改配置后请执行 `docker compose --env-file .env.web up -d --force-recreate nginx` 重载。

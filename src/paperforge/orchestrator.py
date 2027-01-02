@@ -342,6 +342,7 @@ def _backup_outline(pid: str, existing: list[dict[str, Any]], reason: str) -> No
     proj = _require_project(pid)
     meta = dict(proj.get("meta") or {})
     snap = _snapshot_sections_payload(existing)
+    ref_ids = [r["id"] for r in storage.list_references(pid, selected_only=True)]
     for s in existing:
         if (s.get("content") or "").strip():
             storage.add_section_revision(s["id"], reason=reason)
@@ -354,9 +355,10 @@ def _backup_outline(pid: str, existing: list[dict[str, Any]], reason: str) -> No
         "reason": reason,
         "saved_at": time.time(),
         "sections": snap,
+        "ref_ids": ref_ids,
     }
-    # Deduplicate consecutive identical snapshots
-    if not stack or stack[-1].get("sections") != snap:
+    # Deduplicate consecutive identical snapshots (both sections and selected ref IDs)
+    if not stack or stack[-1].get("sections") != snap or stack[-1].get("ref_ids") != ref_ids:
         stack.append(new_entry)
     stack = stack[-8:]
     storage.update_project_meta(pid, {
@@ -377,6 +379,7 @@ def restore_outline_backup(pid: str) -> list[dict[str, Any]]:
         raise ValueError("没有可恢复的大纲备份")
     target_backup = stack.pop()
     current = storage.list_sections(pid)
+    cur_ref_ids = [r["id"] for r in storage.list_references(pid, selected_only=True)]
     # Protect any prose written after the backup before replacing sections
     target_ids = {str(s.get("id") or "") for s in target_backup["sections"]}
     orphans = list(meta.get("orphaned_sections") or [])
@@ -385,14 +388,33 @@ def restore_outline_backup(pid: str) -> list[dict[str, Any]]:
         if (s.get("content") or "").strip():
             storage.add_section_revision(s["id"], reason="before_outline_undo")
             if s["id"] not in target_ids and s["id"] not in orphan_ids:
-                orphans.append(_snapshot_sections_payload([s])[0])
+                item = _snapshot_sections_payload([s])[0]
+                item["ref_ids"] = cur_ref_ids
+                orphans.append(item)
                 orphan_ids.add(s["id"])
-    restored = storage.replace_sections(pid, target_backup["sections"])
+
+    # Remap citations against current selected reference IDs
+    snap_ref_ids = target_backup.get("ref_ids")
+    sections_to_restore = [dict(s) for s in target_backup["sections"]]
+    unverified_refs = False
+    if isinstance(snap_ref_ids, list):
+        if snap_ref_ids != cur_ref_ids:
+            for s in sections_to_restore:
+                c0 = str(s.get("content") or "")
+                if c0:
+                    s["content"] = remap_text_between_ref_lists(c0, snap_ref_ids, cur_ref_ids)
+    else:
+        # Legacy snapshot without ref_ids: flag for manual verification if citations are present
+        if any(consistency.extract_citations(str(s.get("content") or "")) for s in sections_to_restore):
+            unverified_refs = True
+
+    restored = storage.replace_sections(pid, sections_to_restore)
     updates: dict[str, Any] = {
         "outline_backups": stack,
         "outline_backup": stack[-1] if stack else None,
         "orphaned_sections": orphans[-30:],
         "review_stale": True,
+        "outline_restore_ref_unverified": unverified_refs,
     }
     storage.update_project_meta(pid, updates)
     if proj.get("status") == "ready":
@@ -409,6 +431,7 @@ def restore_orphaned_sections(pid: str) -> list[dict[str, Any]]:
     if not orphans:
         return storage.list_sections(pid)
     current = storage.list_sections(pid)
+    cur_ref_ids = [r["id"] for r in storage.list_references(pid, selected_only=True)]
     merged = [
         {
             "id": s["id"], "level": s["level"], "heading": s["heading"],
@@ -418,19 +441,31 @@ def restore_orphaned_sections(pid: str) -> list[dict[str, Any]]:
         for s in current
     ]
     seen_ids = {s["id"] for s in merged}
+    unverified_refs = bool(meta.get("outline_restore_ref_unverified"))
     for o in orphans:
         if o.get("id") not in seen_ids:
+            c0 = str(o.get("content") or "")
+            o_ref_ids = o.get("ref_ids")
+            if isinstance(o_ref_ids, list):
+                if o_ref_ids != cur_ref_ids and c0:
+                    c0 = remap_text_between_ref_lists(c0, o_ref_ids, cur_ref_ids)
+            elif c0 and consistency.extract_citations(c0):
+                unverified_refs = True
             merged.append({
                 "id": o.get("id"),
                 "level": int(o.get("level") or 1),
                 "heading": str(o.get("heading") or "恢复章节"),
                 "target_words": int(o.get("target_words") or 600),
                 "intent": str(o.get("intent") or ""),
-                "content": str(o.get("content") or ""),
-                "status": "done" if str(o.get("content") or "").strip() else "pending",
+                "content": c0,
+                "status": "done" if c0.strip() else "pending",
             })
     res = storage.replace_sections(pid, merged)
-    storage.update_project_meta(pid, {"orphaned_sections": [], "review_stale": True})
+    storage.update_project_meta(pid, {
+        "orphaned_sections": [],
+        "review_stale": True,
+        "outline_restore_ref_unverified": unverified_refs,
+    })
     return res
 
 
@@ -1131,6 +1166,7 @@ def renumber_citations(pid: str) -> dict[str, Any]:
     ordered_ids = [selected[old - 1]["id"] for old in new_seq]
     ordered_ids += [r["id"] for r in all_refs if not r["selected"]]
     storage.reorder_references(pid, ordered_ids)
+    storage.update_project_meta(pid, {"outline_restore_ref_unverified": False})
     return {"changed": changed, "cited": len(order), "uncited": len(rest)}
 
 

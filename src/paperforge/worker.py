@@ -18,7 +18,7 @@ import redis.asyncio as aioredis
 from arq.connections import RedisSettings
 from sqlalchemy import text
 
-from . import runner, storage
+from . import alerts, runner, storage
 from .config import get_redis_url, validate_startup_config
 
 log = logging.getLogger(__name__)
@@ -78,7 +78,15 @@ def check_worker_health(*, max_stale_seconds: float = WORKER_HEARTBEAT_STALE_SEC
 
 async def run_paperforge_job(_ctx: dict, job_id: str) -> None:
     log.info("Executing PaperForge job %s on worker %s", job_id, WORKER_ID)
-    await runner.execute_job(job_id, worker_id=WORKER_ID)
+    try:
+        await runner.execute_job(job_id, worker_id=WORKER_ID)
+    except Exception as exc:
+        await alerts.notify_alert(
+            "worker_job_error",
+            "后台写作任务执行异常",
+            f"worker={WORKER_ID}, job_id={job_id}, error={exc.__class__.__name__}: {exc}",
+        )
+        raise
 
 
 async def on_startup(ctx: dict) -> None:
@@ -87,6 +95,12 @@ async def on_startup(ctx: dict) -> None:
     recovered = storage.recover_stale_jobs(stale_seconds=120, force_all=False, worker_id=WORKER_ID)
     if recovered:
         log.warning("Recovered %d stale running job(s) on worker startup", recovered)
+        await alerts.notify_alert(
+            "worker_stale_recovered",
+            "检测到并恢复僵死运行任务",
+            f"worker={WORKER_ID}, recovered={recovered}",
+            level="warning",
+        )
     redis_url = get_redis_url() or "redis://127.0.0.1:6379/0"
     r = aioredis.from_url(redis_url, socket_timeout=5)
     try:

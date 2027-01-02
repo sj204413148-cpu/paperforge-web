@@ -351,9 +351,12 @@ class AgentRunner:
                 if (s.get("content") or "").strip()
             }
 
-    def _check_abort(self) -> None:
+    def _check_cancel(self) -> None:
         if event_bus.is_cancel_requested(self.job_id) or storage.is_job_cancel_requested(self.job_id):
             raise JobCancelled()
+
+    def _check_abort(self) -> None:
+        self._check_cancel()
         if self.quota_exhausted:
             raise billing.InsufficientCreditsError("平台积分余额已耗尽，已完成章节已保留。请补充额度或开启 BYOK 继续。")
 
@@ -429,7 +432,8 @@ class AgentRunner:
         await self._record(stage, res)
         if getattr(res, "usage_missing", False):
             await self._agent_event(stage, "progress", "上游模型未返回 token usage，已记入待核算记录")
-        self._check_abort()
+        # Never discard an already-billed successful response when credits hit exactly 0
+        self._check_cancel()
         return extract_json(res.content)
 
     async def _chat_text_result(
@@ -451,7 +455,8 @@ class AgentRunner:
         await self._record(stage, res)
         if getattr(res, "usage_missing", False):
             await self._agent_event(stage, "progress", "上游模型未返回 token usage，已记入待核算记录")
-        self._check_abort()
+        # Preserve already-billed output even if this call brought balance to exactly 0
+        self._check_cancel()
         return res
 
     async def _chat_text(
@@ -505,7 +510,8 @@ class AgentRunner:
                     seconds=round(time.perf_counter() - t0, 1),
                     manifest=orchestrator.pipeline_manifest(self.pid),
                 )
-            self._check_abort()
+            # All requested stages completed; only abort on explicit user cancellation
+            self._check_cancel()
             credits_used = 0
             balance_after = None
             if self.billing_mode == "platform":
@@ -699,8 +705,9 @@ class AgentRunner:
                 return {"task_id": task["task_id"], "ok": True, "filled": len(filled_ids)}
             except (LLMError, billing.InsufficientCreditsError) as exc:
                 safe_err = sanitize_error_message(str(exc))
+                is_quota = isinstance(exc, billing.InsufficientCreditsError)
                 await self._agent_event("write", "error", safe_err, agent=name, task_id=task["task_id"])
-                return {"task_id": task["task_id"], "ok": False, "error": safe_err}
+                return {"task_id": task["task_id"], "ok": False, "quota_error": is_quota, "error": safe_err}
 
         low_balance_serial = False
         if self.billing_mode == "platform":
@@ -713,12 +720,13 @@ class AgentRunner:
             await self._agent_event("write", "progress", "当前积分余量偏紧，已自动降级为顺序单并发写作以防超扣")
             results = []
             for t in tasks:
-                results.append(await _one(t))
                 if self.quota_exhausted:
                     break
+                results.append(await _one(t))
         else:
             results = await asyncio.gather(*(_one(t) for t in tasks))
-        if self.quota_exhausted:
+        has_skipped_or_quota_fail = (len(results) < len(tasks)) or any(r.get("quota_error") for r in results)
+        if self.quota_exhausted and has_skipped_or_quota_fail:
             raise billing.InsufficientCreditsError("平台积分余额已耗尽，已完成分片已保留。请补充额度或开启 BYOK 继续。")
         failed = [r for r in results if not r["ok"]]
         if failed and len(failed) == len(results):
@@ -763,6 +771,8 @@ class AgentRunner:
         pending_revs: list[str] = []
         truncated_rev_ids: list[str] = []
         failed_rev_ids: list[str] = []
+        conflict_rev_ids: list[str] = []
+        conflict_drafts: list[dict[str, Any]] = []
         protected = self._protected_section_ids
         if self.client is not None and not self.quota_exhausted:
             grouped = orchestrator.issues_by_section(self.pid, review, machine)
@@ -786,6 +796,7 @@ class AgentRunner:
 
             async def _revise(sec: dict[str, Any]) -> None:
                 name = f"编辑·{sec['heading'][:12]}"
+                base_hash = crypto.sha256_hex(str(sec.get("content") or ""))[:16]
                 p = prompts.build_section_revision_prompt(proj, sec, grouped[sec["id"]], ref_count)
                 await self._agent_event("edit", "start", f"返修：{sec['heading']}", agent=name, prompt=p)
                 try:
@@ -819,6 +830,26 @@ class AgentRunner:
                         return
                     text = orchestrator.clean_body(res.content)
                     if consistency.count_chars(text) >= MIN_CHARS_FOR_REVISION:
+                        # Optimistic concurrency guard: do not overwrite human edits made during AI revision
+                        fresh = storage.get_section(sec["id"]) or sec
+                        cur_hash = crypto.sha256_hex(str(fresh.get("content") or ""))[:16]
+                        if cur_hash != base_hash:
+                            conflict_rev_ids.append(sec["id"])
+                            failed_rev_ids.append(sec["id"])
+                            conflict_drafts.append({
+                                "id": storage.new_id(),
+                                "heading": sec["heading"],
+                                "target_id": sec["id"],
+                                "reason": "edit_conflict",
+                                "content": text,
+                                "base_hash": base_hash,
+                                "ts": time.time(),
+                            })
+                            self._has_partial_issue = True
+                            c_msg = f"检测到返修期间人工修改冲突「{sec['heading']}」，已保留最新手稿并将 AI 返修稿存为待确认候选稿"
+                            self._partial_messages.append(c_msg)
+                            await self._agent_event("edit", "error", c_msg, agent=name, conflict=True)
+                            return
                         storage.update_section(
                             sec["id"],
                             {"content": text, "status": "done"},
@@ -854,9 +885,16 @@ class AgentRunner:
                 else:
                     await asyncio.gather(*(_revise(s) for s in targets))
             pending_revs = list(dict.fromkeys(truncated_rev_ids + failed_rev_ids + pending_revs))
-            storage.update_project_meta(self.pid, {"pending_revisions": pending_revs})
+            meta_patch: dict[str, Any] = {"pending_revisions": pending_revs}
+            if conflict_drafts:
+                cur_meta = self._project().get("meta") or {}
+                existing_pending = orchestrator.normalize_pending_drafts(cur_meta.get("pending_drafts"))
+                existing_pending.extend(conflict_drafts)
+                meta_patch["pending_drafts"] = existing_pending[-20:]
+            storage.update_project_meta(self.pid, meta_patch)
 
-        fin = orchestrator.finalize_text(self.pid, auto_fix_terms=True, exclude_section_ids=protected)
+        exclude_ids = set(protected) | set(conflict_rev_ids)
+        fin = orchestrator.finalize_text(self.pid, auto_fix_terms=True, exclude_section_ids=exclude_ids)
         await self._agent_event(
             "edit", "done",
             f"术语统一 {((fin.get('term_fix') or {}).get('replacements') or 0)} 处；"

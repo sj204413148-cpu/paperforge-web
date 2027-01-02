@@ -25,13 +25,18 @@ def test_versions_and_static_cache_busters_unified():
     js_vs = set(re.findall(r"\?v=([0-9]+\.[0-9]+\.[0-9]+)", app_js))
     assert js_vs == {__version__}
 
+    readme = (ROOT / "README.md").read_text("utf-8")
+    assert f"v{__version__}" in readme
+    deploy_md = (ROOT / "deploy" / "DEPLOY.md").read_text("utf-8")
+    assert f"v{__version__}" in deploy_md
+
     # Initial landing load should not flash empty workspace shell or "检测配置中…" badge
     assert 'id="appLayout" class="layout hidden"' in index_html
     assert 'id="llmBadge" class="badge warn topbar-badge hidden"' in index_html
 
 
 def test_scanner_opaque_mutex_clip_and_theme_switching_css():
-    css = (ROOT / "web" / "css" / "app.css").read_text("utf-8")
+    css = "\n".join(p.read_text("utf-8") for p in sorted((ROOT / "web" / "css").glob("*.css")))
     assert "html.theme-switching" in css
     assert ':root[data-theme="light"]' in css
     assert "clip-path: inset(0 0 0 var(--scan-pos, 50%));" in css

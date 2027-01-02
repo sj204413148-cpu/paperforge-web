@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "paperforge"
-version = "2.6.6"
+version = "2.7.0"
 description = "General-purpose multi-agent cooperative academic writing workspace (Hybrid built-in async agents + external agent protocol, Local & Web SaaS dual-mode)."
 readme = "README.md"
 license = { text = "MIT" }
