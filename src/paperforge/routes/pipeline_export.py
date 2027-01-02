@@ -2,87 +2,46 @@ from __future__ import annotations
 
 import json
 import logging
-import re
+import os
 import secrets
+import shutil
+import threading
 import time
-from io import BytesIO
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, Response, UploadFile
+import redis
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy.exc import IntegrityError
 
 from .. import (
-    __version__,
     auth,
-    billing,
     consistency,
-    crypto,
-    docprofiles,
     exporter,
-    llm,
-    mailer,
     orchestrator,
     prompts,
     ratelimit,
     runner,
-    scholar,
     storage,
     templates,
 )
 from ..blob import blob_store
-from ..config import (
-    DEGREE_PROFILES,
-    DOC_TYPES,
-    STAGES,
-    get_admin_bootstrap,
-    get_email_code_ttl_seconds,
-    get_platform_llm_config,
-    is_web_mode,
-    llm_ready,
-    masked_config,
-    sanitize_filename,
-    save_config,
-    smtp_ready,
-)
-from ..docs_io import read_document, summarize_material
+from ..config import STAGES, get_redis_url, is_web_mode, sanitize_filename
 from ..event_bus import event_bus
-from ..models import (
-    AdminCreditAdjustPayload,
-    AdminSettingsUpdatePayload,
-    AdminUserStatusPayload,
-    ApiTokenCreatePayload,
-    ChangePasswordPayload,
-    EditSubmitPayload,
-    EstimatePayload,
-    LLMTestPayload,
-    LiteratureSubmitPayload,
-    LoginPayload,
-    MergePayload,
-    ProjectCreate,
-    ProjectPatch,
-    RedeemCodeCreatePayload,
-    RedeemCodeUsePayload,
-    ReferenceCreate,
-    ReferencePatchPayload,
-    RegisterPayload,
-    ResearchPlan,
-    ResetPasswordPayload,
-    ReviewReport,
-    SectionContinuePayload,
-    SectionPatch,
-    SectionPolishPayload,
-    SendCodePayload,
-    UserLLMConfigPayload,
-)
+from ..models import EditSubmitPayload, LiteratureSubmitPayload, MergePayload, ResearchPlan, ReviewReport
 from .deps import _ensure_not_running, ok
 
-import threading
-
+log = logging.getLogger(__name__)
 router = APIRouter()
 _EXPORT_LOCKS_GUARD = threading.Lock()
 _EXPORT_LOCKS: dict[str, threading.Lock] = {}
+_UNLOCK_LUA = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+    return redis.call("DEL", KEYS[1])
+end
+return 0
+"""
 
 
 def _get_export_lock(pid: str) -> threading.Lock:
@@ -92,6 +51,69 @@ def _get_export_lock(pid: str) -> threading.Lock:
             lock = threading.Lock()
             _EXPORT_LOCKS[pid] = lock
         return lock
+
+
+def _atomic_copy(src: os.PathLike[str], dst: os.PathLike[str], tag: str) -> None:
+    dst_str = os.fspath(dst)
+    dst_dir = os.path.dirname(dst_str) or "."
+    dst_name = os.path.basename(dst_str)
+    tmp_path = os.path.join(dst_dir, f".{dst_name}.{tag}.tmp")
+    try:
+        shutil.copyfile(src, tmp_path)
+        os.replace(tmp_path, dst_str)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+@contextmanager
+def _project_export_lock(pid: str, timeout_s: float = 30.0, ttl_s: int = 120) -> Iterator[None]:
+    """Cross-worker Redis distributed lock in web mode with automatic local fallback."""
+    redis_url = get_redis_url() if is_web_mode() else None
+    if redis_url:
+        token = secrets.token_hex(16)
+        lock_key = f"paperforge:lock:export:{pid}"
+        client: redis.Redis | None = None
+        acquired = False
+        try:
+            client = redis.from_url(redis_url, socket_timeout=3)
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                if client.set(lock_key, token, nx=True, ex=ttl_s):
+                    acquired = True
+                    break
+                time.sleep(0.05)
+            if not acquired:
+                raise HTTPException(409, "当前项目正在导出中，请稍后重试")
+        except HTTPException:
+            if client is not None:
+                client.close()
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Redis export lock unavailable (%s); falling back to process lock", exc)
+            if client is not None:
+                client.close()
+                client = None
+
+        if acquired and client is not None:
+            try:
+                yield
+            finally:
+                try:
+                    client.eval(_UNLOCK_LUA, 1, lock_key, token)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("Failed to release Redis export lock %s: %s", lock_key, exc)
+                finally:
+                    client.close()
+            return
+
+    local_lock = _get_export_lock(pid)
+    with local_lock:
+        yield
 
 # ================================================================== Pipeline protocol (Mode B)
 @router.get("/api/v1/pipeline/stages")
@@ -285,7 +307,7 @@ def export(
         proj = storage.get_project(pid) or proj
     eff_proj = {**proj, "school_template": effective_tpl_name}
 
-    with _get_export_lock(pid):
+    with _project_export_lock(pid):
         latest_proj = storage.get_project(pid) or proj
         meta = dict(latest_proj.get("meta") or {})
         history = list(meta.get("export_history") or [])
@@ -300,15 +322,15 @@ def export(
 
         if fmt == "md":
             exporter.build_markdown(eff_proj, sections, refs, out_path=archived_path, user_id=owner)
-            latest_path.write_bytes(archived_path.read_bytes())
+            _atomic_copy(archived_path, latest_path, export_id[:8])
             missing_figs: list[str] = list(getattr(exporter, "LAST_MISSING_FIGURES", []))
         elif fmt == "md_zip":
             exporter.build_markdown_zip(eff_proj, sections, refs, out_path=archived_path, user_id=owner)
-            latest_path.write_bytes(archived_path.read_bytes())
+            _atomic_copy(archived_path, latest_path, export_id[:8])
             missing_figs = list(getattr(exporter, "LAST_MISSING_FIGURES", []))
         elif fmt == "docx":
             exporter.build_docx(eff_proj, sections, refs, template_name=effective_tpl_name, out_path=archived_path, user_id=owner)
-            latest_path.write_bytes(archived_path.read_bytes())
+            _atomic_copy(archived_path, latest_path, export_id[:8])
             missing_figs = list(getattr(exporter, "LAST_MISSING_FIGURES", []))
         else:
             raise HTTPException(400, "format 仅支持 docx / md / md_zip")

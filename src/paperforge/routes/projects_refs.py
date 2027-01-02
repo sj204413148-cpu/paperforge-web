@@ -1,28 +1,17 @@
 from __future__ import annotations
 
-import json
-import logging
 import re
-import secrets
-import time
 from io import BytesIO
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy.exc import IntegrityError
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
 
 from .. import (
-    __version__,
     auth,
     billing,
-    consistency,
-    crypto,
-    docprofiles,
-    exporter,
     llm,
-    mailer,
     orchestrator,
     prompts,
     ratelimit,
@@ -33,52 +22,24 @@ from .. import (
 )
 from ..blob import blob_store
 from ..config import (
-    DEGREE_PROFILES,
-    DOC_TYPES,
     STAGES,
-    get_admin_bootstrap,
-    get_email_code_ttl_seconds,
-    get_platform_llm_config,
     is_web_mode,
     llm_ready,
-    masked_config,
-    sanitize_filename,
-    save_config,
-    smtp_ready,
 )
 from ..docs_io import read_document, summarize_material
-from ..event_bus import event_bus
 from ..models import (
-    AdminCreditAdjustPayload,
-    AdminSettingsUpdatePayload,
-    AdminUserStatusPayload,
-    ApiTokenCreatePayload,
-    ChangePasswordPayload,
-    EditSubmitPayload,
     EstimatePayload,
-    LLMTestPayload,
-    LiteratureSubmitPayload,
-    LoginPayload,
-    MergePayload,
     ProjectCreate,
     ProjectPatch,
-    RedeemCodeCreatePayload,
-    RedeemCodeUsePayload,
     ReferenceCreate,
     ReferencePatchPayload,
-    RegisterPayload,
-    ResearchPlan,
-    ResetPasswordPayload,
-    ReviewReport,
     SectionContinuePayload,
     SectionPatch,
     SectionPolishPayload,
-    SendCodePayload,
-    UserLLMConfigPayload,
 )
 from .deps import (
     MAX_FIGURE_BYTES, MAX_MATERIAL_CHARS, MAX_REF_IMPORT_BYTES, MAX_TEMPLATE_DOCX_BYTES,
-    MAX_UPLOAD_BYTES, _ensure_not_running, _insert_parsed_refs, _merge_material_preserving_head,
+    MAX_UPLOAD_BYTES, _insert_parsed_refs, _merge_material_preserving_head,
     _read_upload_limited, _sanitize_web_error, ok,
 )
 

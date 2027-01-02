@@ -1,7 +1,8 @@
 /* 文枢 v2.6.1 — 模型与 BYOK 设置、积分账单、兑换码、PAT 令牌、模板与管理端模块 */
 export function createAccountAdminModule(ctx) {
   const {
-    S, $, $$, esc, U, api, toast, openModal, closeModal, isWeb, fillSelect, loadConfig, refreshMe, loadMeta, copyText
+    S, $, $$, esc, U, api, toast, openModal, closeModal, isWeb, fillSelect,
+    uiConfirm, uiPrompt, loadConfig, refreshMe, loadMeta, copyText
   } = ctx;
 
   /* ================================================================ Modals: Settings, Credits, PAT & Admin */
@@ -242,7 +243,7 @@ export function createAccountAdminModule(ctx) {
     $$('[data-adm-status]', $('#adminUsersWrap')).forEach((btn) => {
       btn.addEventListener('click', async () => {
         const nextActive = btn.dataset.next === '1';
-        if (!nextActive && !confirm('确定禁用该用户？禁用后将立即踢下线并吊销其 API 令牌。')) return;
+        if (!nextActive && !(await uiConfirm('确定禁用该用户？禁用后将立即踢下线并吊销其 API 令牌。', { title: '禁用用户确认', okText: '确认禁用' }))) return;
         try {
           await api(`/api/v1/admin/users/${btn.dataset.admStatus}/status`, {
             method: 'PATCH', body: { is_active: nextActive },
@@ -267,7 +268,7 @@ export function createAccountAdminModule(ctx) {
     });
     $$('[data-adm-custom]', $('#adminUsersWrap')).forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const raw = prompt('请输入调整积分数（正数增加，负数扣减）：', '10000');
+        const raw = await uiPrompt('请输入调整积分数（正数增加，负数扣减）：', '10000', { title: '自定义调整额度', okText: '确认调整', inputType: 'number' });
         if (raw === null) return;
         const delta = parseInt(raw, 10);
         if (!Number.isFinite(delta) || delta === 0) { toast('请输入非零整数', true); return; }

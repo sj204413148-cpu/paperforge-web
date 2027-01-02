@@ -6,7 +6,6 @@ atomic credit ledger updates, and persistent job/event storage.
 """
 from __future__ import annotations
 
-import hmac
 import json
 import threading
 import time
@@ -31,24 +30,15 @@ from sqlalchemy.exc import IntegrityError
 from .config import get_database_url
 from .db_schema import (
     activities,
-    api_tokens,
-    credit_ledger,
-    email_verifications,
     job_events,
     jobs,
     metadata,
     projects,
-    redemption_codes,
     references_,
-    refresh_tokens,
     section_revisions,
     sections,
-    system_settings,
     token_usage,
     uploads,
-    user_llm_configs,
-    user_templates,
-    users,
 )
 
 _PROJECT_MUTABLE = {

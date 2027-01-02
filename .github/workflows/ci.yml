@@ -18,28 +18,102 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Set up Node.js 22
+      - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "20"
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Verify Alembic migrations from scratch
+      - name: Run Ruff lint checks
+        run: ruff check src tests
+
+      - name: Verify Alembic migrations from scratch (SQLite)
         env:
           DATABASE_URL: sqlite:////tmp/ci_alembic_check.db
         run: |
           alembic upgrade head
           rm -f /tmp/ci_alembic_check.db
 
-      - name: Check JavaScript syntax
+      - name: Check JavaScript syntax (classic scripts & ES modules)
         run: |
-          for f in web/js/*.js web/js/modules/*.js; do
+          set -eu
+          for f in web/js/utils.js web/js/motion.js; do
             [ -f "$f" ] && node --check "$f"
+          done
+          for f in web/js/app.js web/js/modules/*.js; do
+            [ -f "$f" ] && node --input-type=module --check < "$f"
           done
 
       - name: Run pytest suite
         run: pytest -v
+
+  postgres-verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: paperforge_ci
+          POSTGRES_USER: paperforge_ci
+          POSTGRES_PASSWORD: paperforge_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U paperforge_ci -d paperforge_ci"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      DEPLOY_MODE: web
+      PAPERFORGE_MODE: web
+      DATABASE_URL: postgresql+psycopg://paperforge_ci:paperforge_ci_password@127.0.0.1:5432/paperforge_ci
+      JWT_SECRET: ci-test-jwt-secret-key-please-ignore-0123456789
+      ENCRYPTION_KEY: ci-test-encryption-key-please-ignore-0123456789
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Verify Alembic upgrade on PostgreSQL 16
+        run: alembic upgrade head
+
+      - name: Run PostgreSQL atomic redemption & isolation checks
+        run: |
+          pytest -v tests/test_web_auth_isolation.py
+          python - <<'PY'
+          import threading
+          from paperforge import storage
+          storage.reset_engine()
+          storage.init_db()
+          u = storage.create_user("pg_race@example.com", "pg_racer", "hash_dummy", role="user", initial_credits=120)
+          codes = storage.create_redemption_codes(credits=120, count=2, created_by=u["id"])
+          barrier = threading.Barrier(2)
+          errs = []
+          def work(c):
+              try:
+                  barrier.wait(timeout=5)
+                  storage.redeem_code_atomic(u["id"], c)
+              except Exception as exc:
+                  errs.append(exc)
+          t1 = threading.Thread(target=work, args=(codes[0]["code"],))
+          t2 = threading.Thread(target=work, args=(codes[1]["code"],))
+          t1.start(); t2.start(); t1.join(); t2.join()
+          assert not errs, f"Concurrent PG redeem errors: {errs}"
+          bal = int(storage.get_user_by_id(u["id"])["credit_balance"])
+          ledger_sum = sum(int(r["delta"]) for r in storage.list_credit_ledger(u["id"], limit=20))
+          assert bal == 360 and ledger_sum == 360, f"PG mismatch: bal={bal}, ledger={ledger_sum}"
+          print("PostgreSQL concurrent atomic redeem verified:", bal)
+          PY

@@ -4,7 +4,6 @@ from __future__ import annotations
 import hmac
 import json
 import secrets
-import time
 from typing import Any
 
 from sqlalchemy import and_, delete, func, insert, select, update
@@ -483,7 +482,6 @@ _REDEEM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def _gen_redeem_code() -> str:
-    import secrets
 
     def _chunk() -> str:
         return "".join(secrets.choice(_REDEEM_ALPHABET) for _ in range(4))

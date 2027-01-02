@@ -2,19 +2,16 @@
 from __future__ import annotations
 
 import base64
-import importlib
 import inspect
-import time
 from io import BytesIO
 
-import httpx
 import pytest
 from docx import Document
 from docx.shared import Cm, Pt
 from fastapi.testclient import TestClient
 
 from paperforge import api as api_mod
-from paperforge import auth, billing, config, crypto, llm, mailer, ratelimit, runner, storage, templates
+from paperforge import crypto, llm, mailer, ratelimit, runner, storage
 from paperforge.api import app
 
 # Minimal 1x1 valid PNG bytes

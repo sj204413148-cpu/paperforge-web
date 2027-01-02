@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>文枢 · 多智能体协同科研写作工作台</title>
-  <link rel="stylesheet" href="/css/app.css?v=2.6.1" />
+  <link rel="stylesheet" href="/css/app.css?v=2.6.2" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -17,7 +17,7 @@
     <div class="brand">
       <div class="logo">枢</div>
       <div>
-        <div class="brand-title">文枢 <span class="ver">v2.6.1</span></div>
+        <div class="brand-title">文枢 <span class="ver">v2.6.2</span></div>
         <div class="brand-sub">多智能体协同科研写作工作台</div>
       </div>
     </div>
@@ -864,11 +864,11 @@
   </div>
 
   <!-- Create Project Modal -->
-  <div id="modalCreate" class="modal hidden">
+  <div id="modalCreate" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
         <h3>新建论文项目</h3>
-        <button class="modal-close" data-close="modalCreate">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalCreate">✕</button>
       </div>
       <div class="form-grid">
         <div class="field span-2"><label>论文标题 *</label><input id="newTitle" type="text" placeholder="请输入研究题目（至少 2 个字）" /></div>
@@ -886,11 +886,11 @@
   </div>
 
   <!-- Settings Modal -->
-  <div id="modalSettings" class="modal hidden">
+  <div id="modalSettings" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-head">
         <h3 id="settingsModalTitle">模型与数据源设置</h3>
-        <button class="modal-close" data-close="modalSettings">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalSettings">✕</button>
       </div>
       <div id="webByokBanner" class="sub-card hidden" style="margin-bottom:12px">
         <label class="checkbox-lbl" style="font-weight:600">
@@ -982,11 +982,11 @@
   </div>
 
   <!-- Credits Ledger Modal -->
-  <div id="modalCredits" class="modal hidden">
+  <div id="modalCredits" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-head">
         <h3>积分余额与消费明细</h3>
-        <button class="modal-close" data-close="modalCredits">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalCredits">✕</button>
       </div>
       <div id="creditSummaryBox" class="sub-card" style="margin-bottom:10px"></div>
       <div class="sub-card" style="margin-bottom:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -1002,11 +1002,11 @@
   </div>
 
   <!-- PAT Tokens Modal (Mode B over Web) -->
-  <div id="modalTokens" class="modal hidden">
+  <div id="modalTokens" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-head">
         <h3>外部 Agent 令牌 (PAT · Mode B)</h3>
-        <button class="modal-close" data-close="modalTokens">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalTokens">✕</button>
       </div>
       <p class="muted" style="font-size:12px;margin:0 0 10px">用于外部 Agent 客户端或自动化脚本携带 <code>Authorization: Bearer pf_live_...</code> 调用您的 <code>/api/v1</code> 接口。明文令牌仅在创建时显示一次，请妥善保管。</p>
       <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
@@ -1022,11 +1022,11 @@
   </div>
 
   <!-- Admin Console Modal -->
-  <div id="modalAdmin" class="modal hidden">
+  <div id="modalAdmin" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-xl">
       <div class="modal-head">
         <h3>🛡 管理端后台</h3>
-        <button class="modal-close" data-close="modalAdmin">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalAdmin">✕</button>
       </div>
       <div id="adminStatsGrid" class="admin-stats"></div>
       <div class="sub-card" style="margin:12px 0">
@@ -1078,11 +1078,11 @@
   </div>
 
   <!-- Templates Modal -->
-  <div id="modalTemplates" class="modal hidden">
+  <div id="modalTemplates" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-head">
         <h3>排版模板管理</h3>
-        <button class="modal-close" data-close="modalTemplates">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalTemplates">✕</button>
       </div>
       <div id="templatesList" class="templates-list"></div>
       <div class="sub-card" style="margin-top:12px">
@@ -1113,11 +1113,11 @@
   </div>
 
   <!-- Paste References Modal -->
-  <div id="modalPaste" class="modal hidden">
+  <div id="modalPaste" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-head">
         <h3>知网 / 万方 / 维普 规范文献导入（GB/T 7714—2015）</h3>
-        <button class="modal-close" data-close="modalPaste">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalPaste">✕</button>
       </div>
       <div class="paste-guide-box">
         <strong>📘 知网 3 步规范导出（合规免爬虫，自动识别格式）：</strong>
@@ -1146,11 +1146,11 @@
   </div>
 
   <!-- Mode B External Agent Protocol Modal -->
-  <div id="modalModeB" class="modal hidden">
+  <div id="modalModeB" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-xl">
       <div class="modal-head">
         <h3 id="modeBTitle">外部 Agent 协作协议 (Mode B)</h3>
-        <button class="modal-close" data-close="modalModeB">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalModeB">✕</button>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px">
         <p class="muted" id="modeBHint" style="font-size:13px;margin:0;flex:1"></p>
@@ -1172,7 +1172,7 @@
   </div>
 
   <!-- Onboarding Wizard Modal -->
-  <div id="modalOnboarding" class="modal hidden">
+  <div id="modalOnboarding" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg onboard-modal">
       <div class="modal-head">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -1317,11 +1317,11 @@
   </div>
 
   <!-- Edit Reference Modal -->
-  <div id="modalEditRef" class="modal hidden">
+  <div id="modalEditRef" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-head">
         <h3>编辑文献题录信息</h3>
-        <button class="modal-close" data-close="modalEditRef">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalEditRef">✕</button>
       </div>
       <div class="form-grid">
         <div class="field span-2"><label>题名 *</label><input id="erTitle" type="text" /></div>
@@ -1357,11 +1357,11 @@
   </div>
 
   <!-- Section Revisions Modal -->
-  <div id="modalSecHistory" class="modal hidden">
+  <div id="modalSecHistory" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-head">
         <h3>章节历史版本快照</h3>
-        <button class="modal-close" data-close="modalSecHistory">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalSecHistory">✕</button>
       </div>
       <p class="muted" style="font-size:12px;margin:0 0 10px">每次手动保存或 AI 重写/统合前会自动保留快照（每节最多保留 8 版），点击「恢复」可安全回滚（当前版本也会先备份）。</p>
       <div id="secHistoryList" class="rev-list"></div>
@@ -1372,11 +1372,11 @@
   </div>
 
   <!-- Terms, Privacy & Academic Integrity Modal -->
-  <div id="modalLegal" class="modal hidden">
+  <div id="modalLegal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-head">
         <h3>使用条款、隐私说明与学术诚信声明</h3>
-        <button class="modal-close" data-close="modalLegal">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalLegal">✕</button>
       </div>
       <div class="legal-body">
         <h4>一、学术诚信声明</h4>
@@ -1393,11 +1393,11 @@
   </div>
 
   <!-- Quick Start 3-Step Wizard Modal -->
-  <div id="modalQuickStart" class="modal hidden">
+  <div id="modalQuickStart" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
         <h3>⚡ 3步极速建项向导</h3>
-        <button class="modal-close" data-close="modalQuickStart">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalQuickStart">✕</button>
       </div>
       <div class="form-grid">
         <div class="field span-2"><label>1. 论文题目 *</label><input id="qsTitle" type="text" placeholder="输入你的研究题目" /></div>
@@ -1414,11 +1414,11 @@
   </div>
 
   <!-- Polish Diff Preview Modal -->
-  <div id="modalPolishDiff" class="modal hidden">
+  <div id="modalPolishDiff" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-head">
         <h3>✨ 局部微调对比预览</h3>
-        <button class="modal-close" data-close="modalPolishDiff">✕</button>
+        <button class="modal-close" type="button" aria-label="关闭弹窗" data-close="modalPolishDiff">✕</button>
       </div>
       <div id="polishDiffMeta" class="muted" style="font-size:12px;margin-bottom:8px"></div>
       <div id="polishDiffBody" class="diff-box"></div>
@@ -1431,11 +1431,29 @@
     </div>
   </div>
 
+  <!-- Unified Non-Blocking Confirm / Prompt Dialog -->
+  <div id="modalDialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+    <div class="modal-card modal-dialog-card">
+      <div class="modal-head">
+        <h3 id="dialogTitle">提示</h3>
+        <button id="btnDialogClose" class="modal-close" type="button" aria-label="关闭弹窗">✕</button>
+      </div>
+      <div id="dialogMessage" class="dialog-message"></div>
+      <div id="dialogInputWrap" class="field hidden" style="margin-top:12px">
+        <input id="dialogInput" type="text" autocomplete="off" />
+      </div>
+      <div class="modal-foot">
+        <button id="btnDialogCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="btnDialogOk" class="btn btn-primary" type="button">确认</button>
+      </div>
+    </div>
+  </div>
+
   <div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
 
   <div id="toast" class="toast"></div>
-  <script src="/js/utils.js?v=2.6.1"></script>
-  <script type="module" src="/js/app.js?v=2.6.1"></script>
-  <script src="/js/motion.js?v=2.6.1"></script>
+  <script src="/js/utils.js?v=2.6.2"></script>
+  <script type="module" src="/js/app.js?v=2.6.2"></script>
+  <script src="/js/motion.js?v=2.6.2"></script>
 </body>
 </html>

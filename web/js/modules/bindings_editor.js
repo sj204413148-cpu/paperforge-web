@@ -2,6 +2,7 @@
 export function bindEditorAndExportEvents(ctx) {
   const {
     S, $, $$, esc, U, api, toast, openModal, closeModal, isWeb,
+    uiConfirm, uiPrompt,
     countChars, recommendedWordsFor, loadProjects, loadProject, refreshSilent, refreshMe,
     loadQuality, loadActivities, startRun,
     renderReferences, renderSearchResults, refreshEditorPreview, renderExportChecklistAndHistory,
@@ -259,7 +260,7 @@ export function bindEditorAndExportEvents(ctx) {
           `).join('');
           $$('[data-rev-restore]', box).forEach((btn) => {
             btn.addEventListener('click', async () => {
-              if (!confirm('确认恢复该历史版本？当前内容会先自动备份。')) return;
+              if (!(await uiConfirm('确认恢复该历史版本？当前内容会先自动备份。', { title: '恢复历史版本', okText: '确认恢复' }))) return;
               try {
                 await api(`/api/v1/sections/${S.selectedSecId}/revisions/${btn.dataset.revRestore}/restore`, { method: 'POST' });
                 U.clearDraft?.(S.selectedSecId);
@@ -331,7 +332,7 @@ export function bindEditorAndExportEvents(ctx) {
       const chosenTemplate = $('#expTemplate').value;
       if (S.secDirty) {
         const savedOk = await saveCurrentSection(true);
-        if (!savedOk && !confirm('当前章节自动保存失败，导出可能不包含未保存草稿。是否继续？')) return;
+        if (!savedOk && !(await uiConfirm('当前章节自动保存失败，导出可能不包含未保存草稿。是否继续？', { title: '导出前提示', okText: '仍要导出' }))) return;
         if ($('#expTemplate')) $('#expTemplate').value = chosenTemplate;
       }
       try {
@@ -427,7 +428,7 @@ export function bindEditorAndExportEvents(ctx) {
       } catch (e) { toast(e.message, true); }
     };
     $$('[data-polish]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         if (!S.selectedSecId || !S.project) return;
         const ta = $('#seContent');
         const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : 0;
@@ -437,7 +438,7 @@ export function bindEditorAndExportEvents(ctx) {
         const action = btn.dataset.polish;
         let instruction = '';
         if (action === 'custom') {
-          instruction = prompt('请输入改写要求或导师批注：', '') || '';
+          instruction = (await uiPrompt('请输入改写要求或导师批注：', '', { title: '按批注改写', okText: '开始改写', placeholder: '例如：补充量化对比论证，语气更学术' })) || '';
           if (!instruction.trim()) return;
         }
         runPolish({
@@ -514,7 +515,7 @@ export function bindEditorAndExportEvents(ctx) {
       const item = pend[pend.length - 1];
       const label = item.heading ? `「${item.heading}」` : '最近一份';
       const restHint = pend.length > 1 ? `（其余 ${pend.length - 1} 份候选稿将保留）` : '';
-      if (!confirm(`确定将${label}候选稿写入当前选中章节？${restHint}原稿会自动备份快照。`)) return;
+      if (!(await uiConfirm(`确定将${label}候选稿写入当前选中章节？${restHint}原稿会自动备份快照。`, { title: '采纳候选稿', okText: '确认写入' }))) return;
       await api(`/api/v1/sections/${S.selectedSecId}`, { method: 'PATCH', body: { content: item.content || '' } });
       const q = item.id ? `&draft_id=${encodeURIComponent(item.id)}` : '';
       await api(`/api/v1/projects/${S.project.id}/drafts?kind=pending${q}`, { method: 'DELETE' });

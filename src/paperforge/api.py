@@ -18,7 +18,6 @@ from . import (
     billing,
     crypto,
     docprofiles,
-    ratelimit,
     storage,
     templates,
 )

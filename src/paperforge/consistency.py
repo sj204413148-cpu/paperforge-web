@@ -6,7 +6,6 @@ project's own ResearchPlan.glossary — zero hardcoded discipline terms.
 from __future__ import annotations
 
 import re
-from collections import Counter
 from typing import Any
 
 from . import storage, templates

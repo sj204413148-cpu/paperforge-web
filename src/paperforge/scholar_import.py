@@ -714,7 +714,7 @@ def _is_cnki_table_header(parts: list[str]) -> bool:
 def _parse_lines(text: str, origin: str = "paste") -> list[dict[str, Any]]:
     """Parse GB/T 7714 entries, CNKI/Wanfang table rows, or plain title lines."""
     items: list[dict[str, Any]] = []
-    for raw in [l.strip() for l in (text or "").splitlines() if l.strip()]:
+    for raw in [ln.strip() for ln in (text or "").splitlines() if ln.strip()]:
         # Strip leading index like "[1] ", "1. ", "1\t", "1、"
         line = re.sub(r"^\s*(?:\[\d{1,3}\]|\d{1,3}(?:[\.、\)]|\s*\t))\s*", "", raw, count=1).strip()
         if len(line) < 5:

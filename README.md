@@ -1,4 +1,4 @@
-# 文枢（PaperForge v2.6.1）· 通用多智能体学术写作工作台（Web SaaS + Local 双模式）
+# 文枢（PaperForge v2.6.2）· 通用多智能体学术写作工作台（Web SaaS + Local 双模式）
 
 基于五阶段状态机（`plan → literature → write → review → edit`）重构的通用多智能体科研写作系统，支持**内置异步多智能体 (Mode A)** 与 **外部 Agent 标准协议 (Mode B)** 双模式无缝混用，并内置 **Local 单机模式 / Web 公网多用户 SaaS 模式** 一键切换。
 

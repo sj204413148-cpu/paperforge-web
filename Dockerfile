@@ -18,7 +18,7 @@ COPY data/templates ./data/templates
 
 RUN pip install --upgrade pip && pip install . \
     && useradd -m -u 10001 paperforge \
-    && mkdir -p /app/data/uploads /app/data/exports /app/data/templates \
+    && mkdir -p /app/data/uploads /app/data/exports /app/data/templates /app/data/figures \
     && chown -R paperforge:paperforge /app
 
 USER paperforge

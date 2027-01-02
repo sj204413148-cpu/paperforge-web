@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import json
 import subprocess
 import threading
 import time
@@ -28,7 +27,6 @@ from paperforge import (
     billing,
     config,
     consistency,
-    exporter,
     orchestrator,
     runner,
     scholar,
@@ -60,6 +58,7 @@ const files = [
   'web/js/modules/account_admin.js',
   'web/js/modules/editor_tools.js',
   'web/js/modules/bindings_editor.js',
+  'web/js/modules/dialog.js',
 ];
 const builtins = new Set(['S','$','$$','esc','U','api','toast','openModal','closeModal','isWeb','window','document','localStorage','console','fetch','FormData','URLSearchParams','EventSource','Event','Promise','Number','String','Boolean','Array','Object','Set','Map','Math','Date','JSON','RegExp','Error','encodeURIComponent','decodeURIComponent','parseInt','parseFloat','isNaN','isFinite','setTimeout','clearTimeout','setInterval','clearInterval','confirm','prompt','alert','navigator','ctx','_ctx','global']);
 const keywords = new Set(['if','for','while','switch','catch','return','typeof','await','async','function','export','import','new']);
@@ -220,7 +219,7 @@ def test_n02_n03_n11_n15_citations_and_terms(tmp_path: Path, monkeypatch: pytest
 
     r1 = storage.add_reference(pid, {"title": "文献甲", "authors": "甲", "year": "2023", "selected": True})
     r2 = storage.add_reference(pid, {"title": "文献乙", "authors": "乙", "year": "2024", "selected": True})
-    r3 = storage.add_reference(pid, {"title": "文献丙", "authors": "丙", "year": "2025", "selected": True})
+    storage.add_reference(pid, {"title": "文献丙", "authors": "丙", "year": "2025", "selected": True})
 
     # Snapshot saved when [r1, r2, r3] are selected and [2] points to r2
     storage.update_section(sid, {"content": "根据文献乙[2]的方法进行验证。"})

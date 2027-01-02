@@ -76,7 +76,7 @@ def test_citations_strip_and_renumber():
     pid = proj["id"]
     storage.add_reference(pid, {"title": "First Added Ref", "authors": "A", "year": "2023", "selected": True})
     storage.add_reference(pid, {"title": "Second Added Ref", "authors": "B", "year": "2024", "selected": True})
-    secs = storage.replace_sections(pid, [
+    storage.replace_sections(pid, [
         {"level": 1, "heading": "一、绪论", "target_words": 200, "content": "前人研究已指出这一规律[2]，值得进一步验证。"},
         {"level": 1, "heading": "二、综述", "target_words": 200, "content": "另一项经典工作给出了相反解释[1]，二者形成互补。"},
     ])

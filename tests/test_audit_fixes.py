@@ -1,7 +1,6 @@
 """Regression tests verifying all 8 P0 items and key P1/P2 items from the audit report."""
 from __future__ import annotations
 
-import asyncio
 import time
 from io import BytesIO
 
@@ -19,7 +18,6 @@ from paperforge import (
     orchestrator,
     prompts,
     runner,
-    scholar,
     storage,
 )
 from paperforge.api import app

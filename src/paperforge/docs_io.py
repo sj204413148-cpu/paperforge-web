@@ -86,7 +86,7 @@ def read_document(path: Path) -> str:
 
 
 def extract_keypoints(text: str, limit: int = 30) -> list[str]:
-    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     out: list[str] = []
     heading_re = re.compile(
         r"^(?:#{1,4}\s+|[一二三四五六七八九十]+[、\.]|（[一二三四五六七八九十]+）|"

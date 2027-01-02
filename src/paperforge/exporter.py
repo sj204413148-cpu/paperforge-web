@@ -32,7 +32,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
-from . import __version__, docprofiles, omml
+from . import docprofiles, omml
 from . import consistency as _consistency
 from .blob import blob_store
 from .config import DOC_TYPES, is_web_mode
@@ -586,7 +586,7 @@ def _join_wrapped_lines(block: str) -> str:
 
 
 def _parse_md_table(lines: list[str]) -> tuple[list[str], list[list[str]]] | None:
-    rows = [_split_md_table_row(l) for l in lines if l.strip()]
+    rows = [_split_md_table_row(ln) for ln in lines if ln.strip()]
     if len(rows) < 2:
         return None
     header, body = rows[0], rows[1:]
@@ -1446,7 +1446,7 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
             if cb_m:
                 _add_code_block(doc, code_slots[int(cb_m.group(1))], tpl)
                 continue
-            lines = [l for l in b_strip.splitlines() if l.strip()]
+            lines = [ln for ln in b_strip.splitlines() if ln.strip()]
 
             # Image block: ![caption](figure://file.png or local path in local mode)
             img_m = IMG_RE.match(b_strip) if len(lines) == 1 else None
@@ -1523,7 +1523,7 @@ def build_docx(project: dict[str, Any], sections: list[dict[str, Any]],
                 continue
 
             # Markdown table -> three-line Word table
-            if len(lines) >= 2 and all(l.strip().startswith("|") for l in lines):
+            if len(lines) >= 2 and all(ln.strip().startswith("|") for ln in lines):
                 parsed = _parse_md_table(lines)
                 if parsed:
                     _three_line_table(doc, parsed[0], parsed[1], tpl)

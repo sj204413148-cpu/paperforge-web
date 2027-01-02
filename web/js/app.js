@@ -1,9 +1,10 @@
-/* 文枢 v2.6.1 — 零构建原生 ES Module 主工作台入口 */
-import { createOnboardingModule } from './modules/onboarding.js?v=2.6.1';
-import { createLiteratureModule } from './modules/literature.js?v=2.6.1';
-import { createAccountAdminModule } from './modules/account_admin.js?v=2.6.1';
-import { createEditorToolsModule } from './modules/editor_tools.js?v=2.6.1';
-import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1';
+/* 文枢 v2.6.2 — 零构建原生 ES Module 主工作台入口 */
+import { createOnboardingModule } from './modules/onboarding.js?v=2.6.2';
+import { createLiteratureModule } from './modules/literature.js?v=2.6.2';
+import { createAccountAdminModule } from './modules/account_admin.js?v=2.6.2';
+import { createEditorToolsModule } from './modules/editor_tools.js?v=2.6.2';
+import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.2';
+import { createDialogModule } from './modules/dialog.js?v=2.6.2';
 
   'use strict';
 
@@ -65,6 +66,7 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
     demoCreating: false,
     editingRefId: null,
     secDirty: false,
+    outlineDirty: false,
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -127,8 +129,20 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
     return json.data !== undefined ? json.data : json;
   }
 
-  function openModal(id) { $('#' + id).classList.remove('hidden'); }
-  function closeModal(id) { $('#' + id).classList.add('hidden'); }
+  const {
+    uiConfirm, uiPrompt, cancel: cancelDialog, bind: bindDialogEvents, focusFirstControl,
+  } = createDialogModule({ $, $$, S, closeOnboarding: (v) => closeOnboarding(v) });
+
+  function openModal(id) {
+    const el = $('#' + id);
+    if (!el) return;
+    el.classList.remove('hidden');
+    if (id !== 'modalDialog') focusFirstControl(el);
+  }
+  function closeModal(id) {
+    if (id === 'modalDialog') { cancelDialog(); return; }
+    $('#' + id)?.classList.add('hidden');
+  }
 
   function fillSelect(el, items, selectedVal) {
     el.innerHTML = items.map((it) => {
@@ -343,6 +357,7 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
       S.job = data.job;
       S.searchResults = [];
       S.secDirty = false;
+      S.outlineDirty = false;
       if ($('#sQuery')) $('#sQuery').value = S.project.title || '';
       if ($('#searchResults')) $('#searchResults').innerHTML = '';
       S.outlineDraft = S.sections.map((s) => ({
@@ -407,7 +422,7 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
         const pid = btn.dataset.del;
-        if (!confirm('确认删除该项目及其全部文献、章节和日志？')) return;
+        if (!(await uiConfirm('确认删除该项目及其全部文献、章节和日志？', { title: '删除项目确认', okText: '确认删除' }))) return;
         try {
           await api(`/api/v1/projects/${pid}`, { method: 'DELETE' });
           await loadProjects();
@@ -780,6 +795,7 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
         inp.addEventListener('change', () => {
           const k = inp.dataset.okey;
           S.outlineDraft[idx][k] = (k === 'level' || k === 'target_words') ? Number(inp.value) : inp.value;
+          S.outlineDirty = true;
           if (k === 'level') el.className = `outline-row lvl-${S.outlineDraft[idx].level}`;
         });
       });
@@ -789,12 +805,14 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
           const to = idx + dir;
           if (to < 0 || to >= S.outlineDraft.length) return;
           [S.outlineDraft[idx], S.outlineDraft[to]] = [S.outlineDraft[to], S.outlineDraft[idx]];
+          S.outlineDirty = true;
           syncOutlineBanners();
           renderOutlineEditor();
         });
       });
       $('[data-odel]', el).addEventListener('click', () => {
         S.outlineDraft.splice(idx, 1);
+        S.outlineDirty = true;
         syncOutlineBanners();
         renderOutlineEditor();
       });
@@ -824,10 +842,10 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
         </div>`;
       }).join('');
       $$('.sec-nav-item', nav).forEach((el) => {
-        el.addEventListener('click', () => {
+        el.addEventListener('click', async () => {
           const nextId = el.dataset.sid;
           if (nextId === S.selectedSecId) return;
-          if (S.secDirty && !confirm('当前章节有未保存的本地修改（已暂存本地草稿），确定切换吗？')) {
+          if (S.secDirty && !(await uiConfirm('当前章节有未保存的本地修改（已暂存本地草稿），确定切换吗？', { title: '未保存修改提示', okText: '仍要切换' }))) {
             return;
           }
           S.secDirty = false;
@@ -1045,6 +1063,7 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
   /* ================================================================ Wire ES Modules */
   const _ctx = {
     S, $, $$, esc, U, api, toast, openModal, closeModal, isWeb, fillSelect,
+    uiConfirm, uiPrompt,
     loadConfig, refreshMe, loadMeta, loadProjects, loadProject, refreshSilent,
     switchTab, copyText, safeUrl, countChars, recommendedWordsFor,
     safeGetStorage, safeSetStorage, safeRemoveStorage,
@@ -1072,11 +1091,13 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
     });
     $$('.modal').forEach((m) => {
       m.addEventListener('click', (e) => {
-        if (e.target !== m) return;
+        if (e.target !== m || m.id === 'modalDialog') return;
         if (m.id === 'modalOnboarding') closeOnboarding(false);
         else m.classList.add('hidden');
       });
     });
+
+    bindDialogEvents();
 
     $('#btnOpenLanding')?.addEventListener('click', () => showAuthView(true));
     $('#btnEnterWorkspace')?.addEventListener('click', () => showAppShell());
@@ -1178,7 +1199,7 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
     $('#btnOpenLegalAuth')?.addEventListener('click', () => openModal('modalLegal'));
     $('#btnOpenLegalFooter')?.addEventListener('click', () => openModal('modalLegal'));
     $('#btnAdminCleanup')?.addEventListener('click', async () => {
-      if (!confirm('确认清理 30 天前的过期令牌/验证码/历史任务事件及 7 天前的旧导出文件？')) return;
+      if (!(await uiConfirm('确认清理 30 天前的过期令牌/验证码/历史任务事件及 7 天前的旧导出文件？', { title: '清理过期数据', okText: '确认清理' }))) return;
       try {
         const res = await api('/api/v1/admin/cleanup?days=30&export_days=7', { method: 'POST' });
         toast(`清理完成：令牌 ${res.refresh_tokens}、验证码 ${res.email_verifications}、事件 ${res.job_events}、旧导出 ${res.old_exports}`);
@@ -1496,11 +1517,14 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
     });
 
     // Pipeline & Console
-    $('#btnRunAll').addEventListener('click', () => {
+    $('#btnRunAll').addEventListener('click', async () => {
       const hasProse = S.sections.some((s) => (s.content || '').trim().length > 0);
       if (hasProse) {
-        const onlyEmpty = !confirm('检测到项目已有写好的正文章节！\n\n• 点「确定」：重写全部章节（原稿自动留存历史快照）\n• 点「取消」：仅补写空白章节，保护现有手稿');
-        startRun(['plan', 'literature', 'write', 'review', 'edit'], { only_empty: onlyEmpty });
+        const overwriteAll = await uiConfirm(
+          '检测到项目已有写好的正文章节！\n\n• 点「重写全部」：覆盖全部章节（原稿自动留存历史快照）\n• 点「仅补空白」：保留已有手稿，只补写空白章节',
+          { title: '一键全流程确认', okText: '重写全部', cancelText: '仅补空白' },
+        );
+        startRun(['plan', 'literature', 'write', 'review', 'edit'], { only_empty: !overwriteAll });
         return;
       }
       startRun(['plan', 'literature', 'write', 'review', 'edit'], { only_empty: true });
@@ -1584,7 +1608,7 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
     $('#btnDefaultOutline').addEventListener('click', async () => {
       if (!S.project) return;
       const hasProse = S.sections.some((s) => (s.content || '').trim().length > 0);
-      if (hasProse && !confirm('当前项目已有撰写好的正文，重新生成默认大纲会替换现有结构（系统将自动备份，可随时撤销）。确定继续吗？')) {
+      if (hasProse && !(await uiConfirm('当前项目已有撰写好的正文，重新生成默认大纲会替换现有结构（系统将自动备份，可随时撤销）。确定继续吗？', { title: '生成默认大纲', okText: '继续生成' }))) {
         return;
       }
       try {
@@ -1612,7 +1636,7 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
       } catch (e) { toast(e.message, true); }
     });
     $('#btnClearOrphans')?.addEventListener('click', async () => {
-      if (!S.project || !confirm('确认不再保留这些未匹配旧章节？（已存的历史版本仍可留存）')) return;
+      if (!S.project || !(await uiConfirm('确认不再保留这些未匹配旧章节？（已存的历史版本仍可留存）', { title: '清除待确认章节', okText: '确认清除' }))) return;
       try {
         await api(`/api/v1/projects/${S.project.id}/outline/orphans`, { method: 'DELETE' });
         await refreshSilent(S.project.id);
@@ -1621,6 +1645,7 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
     });
     $('#btnAddOutlineRow').addEventListener('click', () => {
       S.outlineDraft.push({ level: 2, heading: '新章节', target_words: 600, intent: '' });
+      S.outlineDirty = true;
       syncOutlineBanners();
       renderOutlineEditor();
     });
@@ -1630,15 +1655,17 @@ import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.1'
         await api(`/api/v1/projects/${S.project.id}/outline`, {
           method: 'PUT', body: { outline: S.outlineDraft },
         });
+        S.outlineDirty = false;
         await refreshSilent(S.project.id);
         toast('大纲已保存');
       } catch (e) {
         if (e.status === 409) {
-          if (!confirm(`${e.message}\n\n确认删除这些章节？（系统会自动备份至「待恢复旧章节」及撤销栈，可随时找回）`)) return;
+          if (!(await uiConfirm(`${e.message}\n\n确认删除这些章节？（系统会自动备份至「待恢复旧章节」及撤销栈，可随时找回）`, { title: '确认删除含稿章节', okText: '确认删除' }))) return;
           try {
             await api(`/api/v1/projects/${S.project.id}/outline`, {
               method: 'PUT', body: { outline: S.outlineDraft, confirm_delete: true },
             });
+            S.outlineDirty = false;
             await refreshSilent(S.project.id);
             toast('大纲已保存（被移除的含稿章节已备份，可随时恢复）');
           } catch (err2) { toast(err2.message, true); }

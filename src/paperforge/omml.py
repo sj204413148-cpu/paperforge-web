@@ -85,12 +85,60 @@ _SYMBOLS: dict[str, str] = {
     "Rightarrow": "⇒", "Leftarrow": "⇐", "Leftrightarrow": "⇔",
     "leftrightarrow": "↔", "mapsto": "↦",
     "perp": "⊥", "parallel": "∥", "angle": "∠", "degree": "°",
+    "mid": "∣", "nmid": "∤", "Vert": "‖", "|": "‖",
+    "langle": "⟨", "rangle": "⟩",
+    "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉",
+    "triangleq": "≜", "coloneqq": "≔", "iff": "⇔", "implies": "⇒",
+    "neg": "¬", "land": "∧", "lor": "∨",
+    "oplus": "⊕", "otimes": "⊗", "odot": "⊙",
+    "circ": "∘", "star": "⋆", "dagger": "†",
+    "ell": "ℓ", "hbar": "ℏ", "Re": "ℜ", "Im": "ℑ",
+    "top": "⊤", "bot": "⊥", "prime": "′",
+    "vdots": "⋮", "ddots": "⋱",
     "arg": "arg", "max": "max", "min": "min", "log": "log",
     "ln": "ln", "exp": "exp", "sin": "sin", "cos": "cos",
     "tan": "tan", "lim": "lim", "sup": "sup", "inf": "inf",
     "quad": " ", "qquad": "  ", ",": " ", ";": " ", " ": " ",
     "{": "{", "}": "}", "%": "%", "_": "_",
 }
+
+_MATHBB_MAP: dict[str, str] = {
+    "A": "𝔸", "B": "𝔹", "C": "ℂ", "D": "𝔻", "E": "𝔼", "F": "𝔽", "G": "𝔾",
+    "H": "ℍ", "I": "𝕀", "J": "𝕁", "K": "𝕂", "L": "𝕃", "M": "𝕄", "N": "ℕ",
+    "O": "𝕆", "P": "ℙ", "Q": "ℚ", "R": "ℝ", "S": "𝕊", "T": "𝕋", "U": "𝕌",
+    "V": "𝕍", "W": "𝕎", "X": "𝕏", "Y": "𝕐", "Z": "ℤ",
+    "0": "𝟘", "1": "𝟙", "2": "𝟚", "3": "𝟛", "4": "𝟜",
+    "5": "𝟝", "6": "𝟞", "7": "𝟟", "8": "𝟠", "9": "𝟡",
+}
+
+_MATHCAL_MAP: dict[str, str] = {
+    "A": "𝒜", "B": "ℬ", "C": "𝒞", "D": "𝒟", "E": "ℰ", "F": "ℱ", "G": "𝒢",
+    "H": "ℋ", "I": "ℐ", "J": "𝒥", "K": "𝒦", "L": "ℒ", "M": "ℳ", "N": "𝒩",
+    "O": "𝒪", "P": "𝒫", "Q": "𝒬", "R": "ℛ", "S": "𝒮", "T": "𝒯", "U": "𝒰",
+    "V": "𝒱", "W": "𝒲", "X": "𝒳", "Y": "𝒴", "Z": "𝒵",
+}
+
+_MATHFRAK_MAP: dict[str, str] = {
+    "A": "𝔄", "B": "𝔅", "C": "ℭ", "D": "𝔇", "E": "𝔈", "F": "𝔉", "G": "𝔊",
+    "H": "ℌ", "I": "ℑ", "J": "𝔍", "K": "𝔎", "L": "𝔏", "M": "𝔐", "N": "𝔑",
+    "O": "𝔒", "P": "𝔓", "Q": "𝔔", "R": "ℜ", "S": "𝔖", "T": "𝔗", "U": "𝔘",
+    "V": "𝔙", "W": "𝔚", "X": "𝔛", "Y": "𝔜", "Z": "ℨ",
+    "a": "𝔞", "b": "𝔟", "c": "𝔠", "d": "𝔡", "e": "𝔢", "f": "𝔣", "g": "𝔤",
+    "h": "𝔥", "i": "𝔦", "j": "𝔧", "k": "𝔨", "l": "𝔩", "m": "𝔪", "n": "𝔫",
+    "o": "𝔬", "p": "𝔭", "q": "𝔮", "r": "𝔯", "s": "𝔰", "t": "𝔱", "u": "𝔲",
+    "v": "𝔳", "w": "𝔴", "x": "𝔵", "y": "𝔶", "z": "𝔷",
+}
+
+_MATH_ALPHABET_TABLES: dict[str, dict[str, str]] = {
+    "mathbb": _MATHBB_MAP,
+    "mathcal": _MATHCAL_MAP,
+    "mathscr": _MATHCAL_MAP,
+    "mathfrak": _MATHFRAK_MAP,
+}
+
+
+def _map_math_alphabet(raw: str, table: dict[str, str]) -> str:
+    return "".join(table.get(ch, ch) for ch in raw)
 
 _NARY_OPS: dict[str, str] = {
     "sum": "∑",
@@ -129,7 +177,10 @@ _MATRIX_DELIMS: dict[str, tuple[str, str]] = {
 
 _TEXT_CMDS = {"text", "textrm", "mathrm", "operatorname", "mbox"}
 _BOLD_CMDS = {"mathbf", "boldsymbol", "bm"}
-_PLAIN_FUNC_CMDS = {"arg", "max", "min", "log", "ln", "exp", "sin", "cos", "tan", "lim", "sup", "inf"}
+_PLAIN_FUNC_CMDS = {
+    "arg", "argmin", "argmax", "max", "min", "log", "ln", "exp",
+    "sin", "cos", "tan", "lim", "sup", "inf", "softmax", "diag", "tr", "Var", "Cov", "Pr",
+}
 
 
 class _LatexParser:
@@ -381,6 +432,17 @@ class _LatexParser:
             bar.append(bpr)
             bar.append(_m_group("e", body))
             return bar
+
+        if cmd in _MATH_ALPHABET_TABLES:
+            self._skip_ws()
+            if self._peek() == "{":
+                raw = self._read_group_raw()
+            elif self.pos < self.n:
+                raw = self.src[self.pos]
+                self.pos += 1
+            else:
+                raw = ""
+            return _m_run(_map_math_alphabet(raw, _MATH_ALPHABET_TABLES[cmd]), italic=False)
 
         if cmd in _TEXT_CMDS:
             raw = self._read_group_raw()

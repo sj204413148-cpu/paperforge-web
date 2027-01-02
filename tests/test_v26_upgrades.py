@@ -2,15 +2,12 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from io import BytesIO
-from pathlib import Path
 
 import pytest
 from docx import Document
 from fastapi.testclient import TestClient
 
 from paperforge import (
-    consistency,
     crypto,
     exporter,
     llm,

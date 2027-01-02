@@ -592,7 +592,6 @@ from .scholar_import import (  # noqa: E402,F401
     _kind_of,
     _make_ref,
     _norm_authors,
-    _norm_doi,
     _norm_issue,
     _parse_bibtex,
     _parse_cnki_custom,
