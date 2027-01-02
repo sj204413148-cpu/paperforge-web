@@ -571,8 +571,18 @@ export function createAccountAdminModule(ctx) {
 
   async function loadAdminPlatformLlm() {
     if (!$('#admPlatformLlmCard')) return;
-    const d = await api('/api/v1/admin/platform-llm');
     const pill = $('#admPlatStatusPill');
+    let d;
+    try {
+      d = await api('/api/v1/admin/platform-llm');
+    } catch (err) {
+      if (pill) {
+        pill.className = 'pill pill-err';
+        pill.textContent = '加载失败';
+      }
+      if ($('#admPlatTestRes')) $('#admPlatTestRes').textContent = `读取配置失败：${err.message}`;
+      return;
+    }
     if (pill) {
       pill.className = d.ready ? 'pill pill-ok' : 'pill pill-warn';
       pill.textContent = d.ready ? (d.has_override ? '已在线接管 · 就绪' : 'ENV 默认 · 就绪') : '未就绪';

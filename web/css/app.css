@@ -72,7 +72,7 @@
   --console-border: rgba(255, 255, 255, 0.09);
 }
 
-[data-theme="light"] {
+:root[data-theme="light"] {
   color-scheme: light;
   --bg: #f6f4ef;
   --bg-elev: #fbfaf7;
@@ -147,6 +147,13 @@ html, body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   transition: background-color 0.35s var(--ease-spring), color 0.3s ease;
+}
+
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
 }
 
 .hidden { display: none !important; }
@@ -1537,31 +1544,40 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 
 /* 第三节：实时质检对比舞台 */
 .scanner-stage {
+  display: grid;
   position: relative;
   border-radius: 20px;
   border: 1px solid var(--border-strong);
   background: var(--surface-solid);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
-  min-height: 280px;
+  min-height: 290px;
   user-select: none;
   cursor: ew-resize;
 }
 .scanner-pane {
-  padding: 28px 32px;
+  grid-area: 1 / 1;
+  position: relative;
+  padding: 28px 32px 30px;
   line-height: 1.85;
   font-size: 14.5px;
   color: var(--text-soft);
 }
 .scanner-pane h4 { margin: 10px 0 10px; font-size: 16px; color: var(--text); }
 .scanner-pane p { margin: 0 0 12px; max-width: 920px; }
-.scanner-clean { background: var(--surface-solid); }
+.scanner-clean {
+  z-index: 1;
+  background: var(--surface-solid);
+  clip-path: inset(0 0 0 var(--scan-pos, 50%));
+}
 .scanner-raw {
-  position: absolute;
-  inset: 0;
-  background: color-mix(in srgb, var(--danger-soft) 45%, var(--surface-solid));
+  z-index: 2;
+  background: #1c1418;
   clip-path: inset(0 calc(100% - var(--scan-pos, 50%)) 0 0);
   pointer-events: none;
+}
+:root[data-theme="light"] .scanner-raw {
+  background: #fdf2f2;
 }
 .scanner-pane-tag {
   display: inline-flex;
@@ -1574,7 +1590,7 @@ input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px
 }
 .scanner-pane-tag.ok { background: var(--success-soft); color: var(--success); border: 1px solid var(--success-border); }
 .scanner-pane-tag.err { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-border); }
-.scanner-meta-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.scanner-meta-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; position: relative; z-index: 1; }
 mark.diff-del {
   background: var(--danger-soft);
   color: var(--danger);
@@ -1721,13 +1737,19 @@ mark.diff-add {
 /* Section 7: Horizon Arc CTA + Minimal Footer */
 .landing-cta {
   position: relative;
-  margin-top: 92px;
-  padding: 82px 24px 28px;
+  margin-top: 84px;
+  padding: 84px 24px 32px;
   border-radius: 28px;
   border: 1px solid var(--border);
   background: var(--surface);
   overflow: hidden;
   text-align: center;
+}
+.cta-inner { position: relative; z-index: 2; max-width: 620px; margin: 0 auto; padding-top: 4px; }
+.cta-inner .sec-eyebrow { margin-top: 0; }
+.cta-inner p { margin: 0 0 24px; font-size: 15px; line-height: 1.65; }
+@media (max-width: 960px) {
+  .landing-cta { margin-top: 56px; padding: 56px 20px 26px; }
 }
 .horizon-arc {
   position: absolute;
@@ -1739,9 +1761,8 @@ mark.diff-add {
   background: radial-gradient(ellipse at 50% 35%, var(--aurora-a), var(--aurora-b) 42%, transparent 72%);
   filter: blur(54px);
   pointer-events: none;
+  z-index: 0;
 }
-.cta-inner { position: relative; z-index: 1; max-width: 600px; margin: 0 auto; }
-.cta-inner p { margin: 0 0 24px; font-size: 15px; line-height: 1.65; }
 .landing-footer {
   position: relative;
   z-index: 1;

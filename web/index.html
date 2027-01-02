@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>文枢 · 多智能体协同科研写作工作台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236366f1'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' dominant-baseline='middle' fill='white' font-family='sans-serif' font-size='34' font-weight='700'%3E%E6%9E%A2%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/css/app.css?v=2.6.4" />
+  <link rel="stylesheet" href="/css/app.css?v=2.6.5" />
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -19,12 +19,12 @@
       <button id="btnMobileSidebar" class="btn btn-ghost btn-icon mobile-sidebar-toggle hidden" type="button" aria-label="打开或收起项目列表" aria-expanded="false" aria-controls="appSidebar">☰</button>
       <div class="logo">枢</div>
       <div class="brand-copy">
-        <div class="brand-title">文枢 <span class="ver">v2.6.4</span></div>
+        <div class="brand-title">文枢 <span class="ver">v2.6.5</span></div>
         <div class="brand-sub">多智能体协同科研写作工作台</div>
       </div>
     </div>
     <div class="topbar-mobile-right">
-      <span id="llmBadge" class="badge warn topbar-badge">检测配置中…</span>
+      <span id="llmBadge" class="badge warn topbar-badge hidden">检测配置中…</span>
       <button id="btnTopbarMore" class="btn btn-ghost btn-sm topbar-more-btn" type="button" aria-label="更多菜单" aria-expanded="false" aria-controls="topbarActions">更多 ⋯</button>
     </div>
     <div id="topbarActions" class="topbar-actions">
@@ -52,7 +52,7 @@
           <a href="#sec-modes">使用模式</a>
         </nav>
 
-        <div class="hero-eyebrow"><span class="spark" aria-hidden="true"></span>文枢 v2.6.4 · 多智能体学术写作中枢</div>
+        <div class="hero-eyebrow"><span class="spark" aria-hidden="true"></span>文枢 v2.6.5 · 多智能体学术写作中枢</div>
 
         <h1 class="hero-title">
           <span class="mask-line"><span class="mask-inner">让多智能体协同</span></span>
@@ -433,13 +433,13 @@
         </div>
       </div>
       <footer class="landing-footer">
-        <span>文枢 v2.6.3 · MIT License</span>
+        <span>文枢 v2.6.5 · MIT License</span>
         <span class="muted">OpenAlex · Crossref · Semantic Scholar · GB/T 7714-2015 · <button id="btnOpenLegalFooter" type="button" class="link-btn">学术诚信与隐私声明</button></span>
       </footer>
     </section>
   </section>
 
-  <div id="appLayout" class="layout">
+  <div id="appLayout" class="layout hidden">
     <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
     <aside id="appSidebar" class="sidebar" aria-label="项目列表侧边栏">
       <div class="sidebar-mobile-head">
@@ -1861,8 +1861,8 @@
   <div id="citePopover" class="cite-popover hidden" role="tooltip"></div>
 
   <div id="toast" class="toast"></div>
-  <script src="/js/utils.js?v=2.6.4"></script>
-  <script type="module" src="/js/app.js?v=2.6.4"></script>
-  <script src="/js/motion.js?v=2.6.4"></script>
+  <script src="/js/utils.js?v=2.6.5"></script>
+  <script type="module" src="/js/app.js?v=2.6.5"></script>
+  <script src="/js/motion.js?v=2.6.5"></script>
 </body>
 </html>

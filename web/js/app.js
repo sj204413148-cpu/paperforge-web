@@ -1,11 +1,11 @@
-/* 文枢 v2.6.3 — 零构建原生 ES Module 主工作台入口 */
-import { createOnboardingModule } from './modules/onboarding.js?v=2.6.3';
-import { createLiteratureModule } from './modules/literature.js?v=2.6.3';
-import { createAccountAdminModule } from './modules/account_admin.js?v=2.6.3';
-import { createEditorToolsModule } from './modules/editor_tools.js?v=2.6.3';
-import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.3';
-import { createDialogModule } from './modules/dialog.js?v=2.6.3';
-import { createLandingModule } from './modules/landing.js?v=2.6.3';
+/* 文枢 v2.6.5 — 零构建原生 ES Module 主工作台入口 */
+import { createOnboardingModule } from './modules/onboarding.js?v=2.6.5';
+import { createLiteratureModule } from './modules/literature.js?v=2.6.5';
+import { createAccountAdminModule } from './modules/account_admin.js?v=2.6.5';
+import { createEditorToolsModule } from './modules/editor_tools.js?v=2.6.5';
+import { bindEditorAndExportEvents } from './modules/bindings_editor.js?v=2.6.5';
+import { createDialogModule } from './modules/dialog.js?v=2.6.5';
+import { createLandingModule } from './modules/landing.js?v=2.6.5';
 
   'use strict';
 

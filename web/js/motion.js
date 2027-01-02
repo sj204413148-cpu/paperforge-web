@@ -15,7 +15,11 @@
   /* ================================================================ 1. Theme Switcher */
   function applyTheme(theme) {
     const t = theme === 'light' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = t;
+    const root = document.documentElement;
+    root.classList.add('theme-switching');
+    root.dataset.theme = t;
+    void root.offsetHeight;
+    requestAnimationFrame(() => root.classList.remove('theme-switching'));
     const btn = document.getElementById('btnThemeToggle');
     if (btn) {
       const ico = btn.querySelector('.tb-ico');
@@ -321,22 +325,41 @@
   }
 
   function initScrollReveal() {
-    const items = document.querySelectorAll('[data-reveal]');
+    const items = [...document.querySelectorAll('[data-reveal]')];
     if (!items.length) return;
+    const revealItem = (el) => {
+      if (el.classList.contains('is-revealed')) return;
+      el.classList.add('is-revealed');
+      el.querySelectorAll('[data-count]').forEach(animateCounter);
+    };
     if (isReduced() || !('IntersectionObserver' in window)) {
-      items.forEach((el) => el.classList.add('is-revealed'));
+      items.forEach(revealItem);
       return;
     }
     const io = new IntersectionObserver((entries) => {
       entries.forEach((entry) => {
         if (entry.isIntersecting) {
-          entry.target.classList.add('is-revealed');
-          entry.target.querySelectorAll('[data-count]').forEach(animateCounter);
+          revealItem(entry.target);
           io.unobserve(entry.target);
         }
       });
-    }, { threshold: 0.14 });
+    }, { threshold: 0.02, rootMargin: '0px 0px 100px 0px' });
     items.forEach((el) => io.observe(el));
+
+    const sweep = () => {
+      const vh = window.innerHeight || 900;
+      items.forEach((el) => {
+        if (el.classList.contains('is-revealed')) return;
+        const r = el.getBoundingClientRect();
+        if (r.top < vh + 100 && r.height > 0) {
+          revealItem(el);
+          io.unobserve(el);
+        }
+      });
+    };
+    sweep();
+    window.addEventListener('scroll', () => requestAnimationFrame(sweep), { passive: true });
+    window.addEventListener('pf:ui-updated', () => requestAnimationFrame(sweep));
   }
 
   function initHeroTyping() {

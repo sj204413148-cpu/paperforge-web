@@ -103,7 +103,7 @@ export function createLandingModule(ctx) {
       } else if (S.user) {
         statusText.textContent = `当前状态：已登录（${S.user.email || S.user.username}），可直接返回工作台继续写作。`;
       } else {
-        statusText.textContent = '当前状态：Web 公网模式，请在右侧登录或注册后进入工作台（支持平台额度与 BYOK）。';
+        statusText.textContent = '当前状态：Web 公网模式，请登录或注册后进入工作台（支持平台额度与 BYOK）。';
       }
     }
 
